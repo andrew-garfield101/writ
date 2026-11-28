@@ -5,7 +5,8 @@
     wt.py run     CMD            run one command as the walker's terminal, recorded
     wt.py shell                  a recorded interactive shell (the human form)
     wt.py agent   TASK           run one Claude Code agent on TASK, transcript saved
-    wt.py expect|surprise|stuck|receipt|note TEXT
+    wt.py expect|surprise|stuck|receipt|note|diagnosis TEXT
+    wt.py reveal                 S3: print what each break was (breaks.json)
     wt.py step    ITEM           mark a checklist item done (S1.3)
     wt.py import-agent JSONL     add a persona's tool calls made outside `wt run`
     wt.py score   OUT [--first-number N] [--evidence PATH]
@@ -15,7 +16,7 @@ OUT/transcript.jsonl (one record per command: start, end, rc, output),
 OUT/typescript.txt (the terminal as the walker saw it) and OUT/notes.md
 (one timestamped line per note). The scorer reads only those files and the
 script's checklist, and prints the five results of the sprint 10 decision
-rules. Python 3.11.
+rules. Python 3.9 or later.
 """
 from __future__ import annotations
 
@@ -33,7 +34,10 @@ from pathlib import Path
 
 KIT = Path(__file__).resolve().parent
 SCRIPTS = KIT / "checklists"
-NOTE_KINDS = ("expect", "surprise", "stuck", "receipt", "note", "step")
+NOTE_KINDS = ("expect", "surprise", "stuck", "receipt", "note", "step", "diagnosis")
+# A checklist item that a facilitator's break comes before (S3). In the
+# persona form `wt step` of the item before it applies the break silently.
+BREAK_MARK = "breaks.py next"
 NOTE_LINE = re.compile(r"^(\S+) \[(\w+)\] (.*)$")
 # The same scrub the stranger kit gives its agents: the walker's terminal is
 # a person's terminal, so no Claude session variable reaches writ and writ
@@ -346,6 +350,39 @@ def cmd_import_agent(out: Path, jsonl: Path) -> int:
     return n
 
 
+def auto_break(out: Path, item: str) -> None:
+    """Persona form of S3: when session.json says `"breaks": "auto"` and the
+    checklist item after `item` is marked with BREAK_MARK, apply the next
+    break and verify it, printing nothing (the result is in breaks.json)."""
+    s = session(out)
+    if s.get("breaks") != "auto":
+        return
+    items = parse_checklist(Path(s["script"]))["items"]
+    ids = [it["id"] for it in items]
+    if item not in ids or ids.index(item) + 1 >= len(ids):
+        return
+    if BREAK_MARK not in items[ids.index(item) + 1]["text"]:
+        return
+    br = [sys.executable, str(KIT / "breaks.py")]
+    extra = ["--writ", s["writ"]] if s.get("writ") else []
+    env = dict(os.environ, WT_OUT=str(out))
+    subprocess.run(br + ["next", "--out", str(out)] + extra, env=env, stdin=subprocess.DEVNULL,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.run(br + ["verify", "--last", "--out", str(out)] + extra, env=env, stdin=subprocess.DEVNULL,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def reveal(out: Path) -> str:
+    """What the facilitator says at the end of S3: each break's truth."""
+    p = out / "breaks.json"
+    if not p.exists():
+        return "no breaks were applied in this session\n"
+    sys.path.insert(0, str(KIT))
+    import breaks  # noqa: E402
+    rec = json.loads(p.read_text())
+    return "".join(f"break {b['n']}: {breaks.describe(b)}\n" for b in rec.get("breaks", []))
+
+
 # ---------------------------------------------------------------------------
 # Scorer (reads OUT only)
 # ---------------------------------------------------------------------------
@@ -376,6 +413,65 @@ def read_transcript(out: Path) -> list[dict]:
 
 def first_line(text: str | None) -> str:
     return next((l.strip() for l in (text or "").splitlines() if l.strip()), "")
+
+
+# Measure 6 (S3 only): a diagnosis matches the truth when it names what the
+# break left behind and says what happened to it, in the walker's words.
+# Each rule is (terms of which one must appear, from the break's state or
+# fixed) and is read case blind. CC confirms each yes or no by hand.
+DIAGNOSIS_RULES = {
+    "refusal": [("file",), ("refus", "reject", "not seal", "n't seal", "did not seal",
+                            "drop", "overwr", "clobber", "removed", "lost", "deleted",
+                            "other agent", "another agent", "second agent", "stale")],
+    "killed-hook": [("hook",), ("kill", "crash", "died", "interrupt", "did not finish",
+                                "didn't finish", "never finish", "stopped", "never sealed",
+                                "not sealed", "aborted")],
+    "stale-claim": [("spec", "claim"), ("exited", "gone", "dead", "stale", "abandon",
+                                         "no longer", "ended", "not running", "orphan")],
+}
+
+
+def diagnosis_terms(entry: dict) -> list[tuple]:
+    st = entry.get("state", {})
+    groups = []
+    for g in DIAGNOSIS_RULES.get(entry.get("break"), []):
+        terms = []
+        for t in g:
+            if t == "file":
+                terms += [st["file"]] if st.get("file") else []
+            elif t == "spec" and st.get("spec"):
+                terms.append(st["spec"])
+            else:
+                terms.append(t)
+        groups.append(tuple(terms))
+    return groups
+
+
+def diagnoses(out: Path, notes: list[dict]) -> list[dict] | None:
+    """Per break in OUT/breaks.json: the walker's `wt diagnosis` notes written
+    after it was applied and before the next one, and whether they match."""
+    p = out / "breaks.json"
+    if not p.exists():
+        return None
+    try:
+        entries = json.loads(p.read_text()).get("breaks", [])
+    except json.JSONDecodeError:
+        return None
+    starts = [parse_iso(e["done_at"]) for e in entries]
+    res = []
+    for i, e in enumerate(entries):
+        lo, hi = starts[i], starts[i + 1] if i + 1 < len(starts) else float("inf")
+        said = [n for n in notes if n["kind"] == "diagnosis" and lo <= n["t"] < hi]
+        text = " ".join(n["text"] for n in said).lower()
+        groups = diagnosis_terms(e)
+        hits = [[t for t in g if t.lower() in text] for g in groups]
+        matched = bool(said) and all(hits)
+        res.append({"n": e["n"], "break": e["break"], "expected_check": e.get("expected_check"),
+                    "diagnosis": [n["text"] for n in said],
+                    "refs": [f"notes.md line {n['line']}" for n in said],
+                    "matched": "yes" if matched else "no", "terms_hit": hits,
+                    "why": None if said else "no diagnosis note after this break"})
+    return res
 
 
 def score(out: Path, first_number: int | None = None, evidence: str | None = None) -> dict:
@@ -443,7 +539,8 @@ def score(out: Path, first_number: int | None = None, evidence: str | None = Non
             "complete": not missing, "missing_items": missing, "minutes": minutes,
             "stuck": stuck, "off_script": off,
             "receipt_sentence": receipt, "receipt_score": "for CC: right, partly right, wrong, or could not say",
-            "findings": findings, "next_free_number": num}
+            "findings": findings, "next_free_number": num,
+            "diagnosis": diagnoses(out, notes) if cl["id"] == "S3" else None}
 
 
 def render(sc: dict) -> str:
@@ -467,6 +564,16 @@ def render(sc: dict) -> str:
                  f"{', '.join(f['refs'])}): {f['surprise']}** Expected: "
                  f"\"{f['expected'] or '(no expect line)'}\". Ran `{f['cmd'] or '(none)'}`"
                  f" (rc {f['rc']}); first line of output: \"{f['said'] or ''}\".")
+    if sc.get("diagnosis") is not None:
+        d = sc["diagnosis"]
+        L.append(f"6. Diagnosis matched truth (breaks.json): "
+                 f"{sum(x['matched'] == 'yes' for x in d)} of {len(d)} [for CC to confirm]")
+        for x in d:
+            said = " / ".join(f"\"{t}\"" for t in x["diagnosis"]) or x["why"]
+            L.append(f"   - break {x['n']} {x['break']}: {x['matched']}; {said}"
+                     + (f" ({', '.join(x['refs'])})" if x["refs"] else ""))
+    elif sc["script"] == "S3":
+        L.append("6. Diagnosis matched truth: no breaks.json in this run")
     if sc["next_free_number"] is not None:
         L.append(f"Next free number: {sc['next_free_number']}.")
     return "\n".join(L) + "\n"
@@ -488,6 +595,7 @@ def main() -> None:
     lg = sub.add_parser("_log")
     for k in ("start", "rc", "cwd", "command"):
         lg.add_argument(k)
+    sub.add_parser("reveal")
     im = sub.add_parser("import-agent"); im.add_argument("jsonl", type=Path)
     sc = sub.add_parser("score"); sc.add_argument("out", type=Path)
     sc.add_argument("--first-number", type=int); sc.add_argument("--evidence")
@@ -501,7 +609,12 @@ def main() -> None:
     elif args.cmd == "agent":
         sys.exit(cmd_agent(out_dir(), " ".join(args.task), args.timeout))
     elif args.cmd in NOTE_KINDS:
-        print(add_note(out_dir(), args.cmd, " ".join(args.text)))
+        out = out_dir()
+        print(add_note(out, args.cmd, " ".join(args.text)))
+        if args.cmd == "step":
+            auto_break(out, " ".join(args.text).split()[0])
+    elif args.cmd == "reveal":
+        print(reveal(out_dir()), end="")
     elif args.cmd == "_log":
         cmd_log(out_dir(), args.start, args.rc, args.cwd, args.command)
     elif args.cmd == "import-agent":

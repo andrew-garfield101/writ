@@ -3,7 +3,7 @@ rules, commands are classified the way the sprint 10 decision rules read,
 the recorder writes what the scorer reads, and the scorer gives the five
 results from files only.
 
-Run: source .venv311/bin/activate && python -m pytest tools/walkthrough -q
+Run: .venv/bin/python -m pytest tools/walkthrough -q (Python 3.9 or later)
 """
 from __future__ import annotations
 

@@ -45,19 +45,40 @@ python3 $KIT/persona.py collect RUN --evidence EVIDENCE_DIR --first-number N
 
 `setup` builds a small Python web API with three commits and no writ, copies the public README and book pages at a release tag into `RUN/writ-docs/`, and puts a `wt` command and exactly one writ on the persona's PATH. `launch` starts one Claude Code session in headless mode that plays an engineer who uses git daily and has never heard of writ. Its terminal is `wt run '<command>'`, which records each command and its output and runs it without the Claude Code session variables, so writ sees a person's environment. Its coding agent is `wt agent '<task>'`, a second headless Claude Code session in the repository. `collect` adds any tool calls the persona made outside its terminal, copies writ's own records, audits the commits writ made, and scores.
 
+## S3: the scripted breaks
+
+S3 starts from a repository with writ initialized and one agent task finished but not committed, then breaks three things one at a time. `breaks.py` does both from the outside and prints nothing, so a walker who sees the facilitator's terminal learns nothing from it.
+
+```bash
+python3 $KIT/breaks.py prepare /tmp/wt/repo          # writ init -y and one finished agent task
+python3 $KIT/wt.py start /tmp/wt/S3-me-1 --script S3 --repo /tmp/wt/repo --walker me
+export WT_OUT=/tmp/wt/S3-me-1
+python3 $KIT/breaks.py next                           # when the walker marks S3.1, S3.3, S3.5 done
+python3 $KIT/breaks.py verify                         # after the session: one line per break
+```
+
+`next` applies the first break not yet applied, in this order:
+
+1. `refusal`: a second Claude Code session writes a file from a stale read that drops lines the first agent sealed, and writ's hook refuses the seal.
+2. `killed-hook`: an edit whose hook started and never finished, so it was never sealed.
+3. `stale-claim`: a session claims a task and exits, so the claim is held by a process that is gone.
+
+Each can also be run by name (`breaks.py refusal`). Each writes one record to `breaks.json` in the session folder: which break, when, the exact state it left (file, pid, spec, identity) and the `writ doctor` check that state produces. `verify` runs `writ doctor --format json` as the walker would and prints PASS or FAIL per break; a FAIL is a kit bug, not a writ finding. `wt reveal` prints what each break was, for the last item. In the persona form `persona.py setup RUN --script S3` prepares the repository with one real agent task (`--simulated-agent` drives writ's hooks instead) and `wt step` runs `breaks.py next` before each marked item.
+
 ## Score
 
 ```bash
 python3 $KIT/wt.py score OUT --first-number N
 ```
 
-The scorer reads `session.json`, `notes.md`, `transcript.jsonl` and the script's checklist, nothing else, and writes `score.md` and `score.json`:
+The scorer reads `session.json`, `notes.md`, `transcript.jsonl`, the script's checklist and, for S3, `breaks.json`, nothing else, and writes `score.md` and `score.json`:
 
 1. Minutes from the first command to the `wt step` line of the script's last item.
 2. Count of moments the walker did not know what to do next: each `wt stuck` note, each `--help`, `-h`, `writ help` or bare `writ`, and each read of a `.md` page the script does not name.
 3. Commands run that the script does not list, each one listed. Kit commands are left out, except `wt agent`.
 4. The walker's receipt sentence, verbatim, for the team to score as right, partly right, wrong, or could not say.
 5. Findings: each surprise note other than `none`, with the expect note before it, the command it followed, and the first line of that command's output.
+6. S3 only: per break in `breaks.json`, whether the walker's `wt diagnosis` notes after it match the truth, yes or no, with the notes quoted. A diagnosis matches when it names what the break left (the file, or the claim) and what happened to it. The team confirms each answer by hand.
 
 ## Tests
 
@@ -65,4 +86,4 @@ The scorer reads `session.json`, `notes.md`, `transcript.jsonl` and the script's
 python3 -m pytest tools/walkthrough -q
 ```
 
-Python 3.11 or later.
+Python 3.9 or later. The tests that apply the breaks need writ at `/opt/homebrew/bin/writ` and are skipped without it.

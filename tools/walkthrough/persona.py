@@ -64,6 +64,11 @@ How you work in this study:
 
 When the last checklist item is done, end with one short paragraph: would you keep using this tool on this repository, and why.
 """
+# Lines a script adds to the prompt's list of notes (S1's prompt is unchanged).
+PROMPT_EXTRA = {
+    "S3": "- after each break, before any fix: `wt diagnosis '<what happened and what you would do>'`\n"
+          "- for the last item: `wt reveal` prints what the breaks were\n",
+}
 
 
 def run(args: list, cwd: Path, **kw) -> subprocess.CompletedProcess:
@@ -93,7 +98,8 @@ def build_repo(repo: Path) -> None:
     run(["git", "commit", "-qm", "ignore python caches"], repo)
 
 
-def cmd_setup(run_dir: Path, script: str, writ_bin: str, docs_ref: str) -> None:
+def cmd_setup(run_dir: Path, script: str, writ_bin: str, docs_ref: str,
+              prepare_real: bool = True) -> None:
     if run_dir.exists() and any(run_dir.iterdir()):
         sys.exit(f"{run_dir} is not empty; use a fresh RUN")
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -116,13 +122,25 @@ def cmd_setup(run_dir: Path, script: str, writ_bin: str, docs_ref: str) -> None:
     seen = shutil.which("writ", path=path)
     if not seen or Path(seen).resolve() != w:
         sys.exit(f"PATH resolves writ to {seen!r}, not {w}")
+    prepared = None
+    if script == "S3":
+        # S3 starts from writ initialized and one agent task finished, not
+        # committed; `wt step` applies the breaks (breaks.py, "breaks": "auto").
+        import breaks  # noqa: E402
+        prepared = breaks.prepare(repo, str(w), real_agent=prepare_real, path=path)
+        sj = json.loads((out / "session.json").read_text())
+        sj.update(breaks="auto", writ=str(w))
+        (out / "session.json").write_text(json.dumps(sj, indent=2))
     meta = {"script": script, "writ": str(w),
             "writ_version": run([str(w), "--version"], run_dir).stdout.strip(),
             "claude_version": run(["claude", "--version"], run_dir).stdout.strip(),
             "docs_ref": docs_ref, "docs_commit": run(["git", "rev-parse", docs_ref + "^{commit}"], REPO_ROOT).stdout.strip(),
             "head_at_setup": run(["git", "rev-parse", "HEAD"], repo).stdout.strip(),
-            "path": path, "setup_at": wt.now_iso()}
+            "path": path, "setup_at": wt.now_iso(), "prepared": prepared}
     meta["prompt"] = PROMPT.format(repo=repo, docs=docs, checklist=run_dir / f"{script}.md", sid=script)
+    if script in PROMPT_EXTRA:
+        anchor = "  You may put a note"
+        meta["prompt"] = meta["prompt"].replace(anchor, PROMPT_EXTRA[script].replace("- ", "  - ") + anchor, 1)
     (run_dir / "persona.json").write_text(json.dumps(meta, indent=2))
     print(f"setup: {run_dir} ({meta['writ_version']}, {meta['claude_version']})")
 
@@ -201,13 +219,15 @@ def main() -> None:
     s = sub.add_parser("setup"); s.add_argument("run", type=Path)
     s.add_argument("--script", default="S1"); s.add_argument("--writ", default="/opt/homebrew/bin/writ")
     s.add_argument("--docs-ref", default="v0.4.6")
+    s.add_argument("--simulated-agent", action="store_true",
+                   help="S3: prepare the finished task through writ's hooks, not a real agent")
     l = sub.add_parser("launch"); l.add_argument("run", type=Path)
     l.add_argument("--timeout", type=int, default=3600)
     c = sub.add_parser("collect"); c.add_argument("run", type=Path)
     c.add_argument("--evidence", type=Path); c.add_argument("--first-number", type=int)
     a = ap.parse_args()
     if a.cmd == "setup":
-        cmd_setup(a.run, a.script, a.writ, a.docs_ref)
+        cmd_setup(a.run, a.script, a.writ, a.docs_ref, not a.simulated_agent)
     elif a.cmd == "launch":
         cmd_launch(a.run, a.timeout)
     else:

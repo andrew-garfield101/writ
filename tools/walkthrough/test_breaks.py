@@ -1,0 +1,293 @@
+"""Tests for S3's scripted breaks: each break, applied from the outside to a
+fresh scratch repository initialized with brew writ, produces its doctor
+finding and records the truth in breaks.json while printing nothing; verify
+fails when no break was applied; the scorer's sixth field reads diagnosis
+notes against breaks.json.
+
+Tests marked needs_brew run writ 0.4.6 from /opt/homebrew/bin/writ and are
+skipped when it is absent.
+
+Run: .venv/bin/python -m pytest tools/walkthrough -q
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+KIT = Path(__file__).resolve().parent
+sys.path.insert(0, str(KIT))
+import breaks  # noqa: E402
+import wt  # noqa: E402
+
+BREW = breaks.BREW_WRIT
+needs_brew = pytest.mark.skipif(not Path(BREW).exists(), reason=f"needs brew writ at {BREW}")
+
+APP = '''from flask import Flask
+
+app = Flask(__name__)
+
+@app.route("/")
+def index():
+    return {"status": "ok"}
+
+if __name__ == "__main__":
+    app.run(debug=True)
+'''
+MODELS = '''class User:
+    def __init__(self, name: str, email: str):
+        self.name = name
+        self.email = email
+'''
+
+
+def git(repo: Path, *args: str) -> None:
+    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+
+
+def small_repo(root: Path) -> Path:
+    """A git repository with app.py and models.py committed, no writ."""
+    repo = root / "repo"
+    repo.mkdir(parents=True)
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "config", "user.email", breaks.FIXTURE_EMAIL)
+    git(repo, "config", "user.name", "fixture")
+    (repo / "app.py").write_text(APP)
+    (repo / "models.py").write_text(MODELS)
+    (repo / ".gitignore").write_text("__pycache__/\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "base")
+    return repo
+
+
+@pytest.fixture
+def prepared(tmp_path):
+    """S3's starting point on brew writ: init plus one finished agent task."""
+    repo = small_repo(tmp_path)
+    info = breaks.prepare(repo, BREW)
+    return repo, tmp_path / "out", info
+
+
+def doctor_checks(repo: Path) -> list:
+    return [f["check"] for f in breaks.doctor(repo, BREW).get("findings", [])]
+
+
+def cli(*args: str, env_extra: dict | None = None) -> subprocess.CompletedProcess:
+    env = {k: v for k, v in os.environ.items() if k not in ("WT_OUT",)}
+    env.update(env_extra or {})
+    return subprocess.run([sys.executable, str(KIT / "breaks.py"), *args], capture_output=True,
+                          text=True, env=env, stdin=subprocess.DEVNULL)
+
+
+# ---------------------------------------------------------------------------
+# The starting point
+# ---------------------------------------------------------------------------
+
+@needs_brew
+def test_prepare_leaves_one_finished_agent_task_and_a_clean_doctor(prepared):
+    repo, _, info = prepared
+    assert info["agent"] and info["agent"].startswith("claude-code-")
+    specs = breaks.load_specs(repo)
+    done = [s for s in specs.values() if s.get("status", "").lower() == "complete"]
+    assert len(done) == 1, specs
+    assert doctor_checks(repo) == []
+    assert "NOTES" in (repo / "app.py").read_text()
+
+
+# ---------------------------------------------------------------------------
+# Each break produces its finding, records its state, prints nothing
+# ---------------------------------------------------------------------------
+
+@needs_brew
+def test_refusal_break_hook_refuses_and_doctor_reports_the_file(prepared):
+    repo, out, info = prepared
+    p = cli("refusal", "--repo", str(repo), "--out", str(out))
+    assert (p.returncode, p.stdout, p.stderr) == (0, "", "")
+    entry = json.loads((out / "breaks.json").read_text())["breaks"][0]
+    st = entry["state"]
+    assert entry["break"] == "refusal" and entry["expected_check"] == "left_out"
+    assert st["file"] == "app.py" and st["sealed_by"] == info["agent"]
+    assert st["writer_identity"] and st["writer_identity"] != info["agent"]
+    assert st["new_seals_touching_file"] == []
+    assert "did not seal app.py" in st["hook_detail"]
+    assert "NOTES" not in (repo / "app.py").read_text(), "the refused write is on disk"
+    events = (repo / ".writ/security/events.jsonl").read_text()
+    assert '"seal_refused"' in events and st["writer_identity"] in events
+    res = breaks.verify(out, BREW)
+    assert [r["ok"] for r in res] == [True], res
+
+
+@needs_brew
+def test_killed_hook_break_doctor_reports_hook_killed_with_its_fix(prepared):
+    repo, out, info = prepared
+    p = cli("killed-hook", "--repo", str(repo), "--out", str(out))
+    assert (p.returncode, p.stdout, p.stderr) == (0, "", "")
+    st = json.loads((out / "breaks.json").read_text())["breaks"][0]["state"]
+    assert st["pid"] == breaks.DEAD_PID and st["file"] == "models.py"
+    findings = breaks.doctor(repo, BREW)["findings"]
+    k = [f for f in findings if f["check"] == "hook_killed"]
+    assert len(k) == 1
+    assert k[0]["fix_command"] == f"writ seal --paths models.py --auto --agent {info['agent']}"
+    assert [r["ok"] for r in breaks.verify(out, BREW)] == [True]
+
+
+@needs_brew
+def test_stale_claim_break_holder_is_gone_and_doctor_names_the_spec(prepared):
+    repo, out, _ = prepared
+    p = cli("stale-claim", "--repo", str(repo), "--out", str(out))
+    assert (p.returncode, p.stdout, p.stderr) == (0, "", "")
+    st = json.loads((out / "breaks.json").read_text())["breaks"][0]["state"]
+    assert st["claimed_by"].startswith("claude-code-") and st["holder_alive_after"] is False
+    s = [f for f in breaks.doctor(repo, BREW)["findings"] if f["check"] == "stale_claim"]
+    assert len(s) == 1 and st["spec"] in s[0]["message"] and "has exited" in s[0]["message"]
+    assert s[0]["fix_command"] == f"writ spec release {st['spec']} --stale"
+    assert [r["ok"] for r in breaks.verify(out, BREW)] == [True]
+
+
+@needs_brew
+def test_next_applies_the_three_in_order_silently_then_stops(prepared):
+    repo, out, _ = prepared
+    for _ in range(3):
+        p = cli("next", "--repo", str(repo), "--out", str(out))
+        assert (p.returncode, p.stdout, p.stderr) == (0, "", "")
+    rec = json.loads((out / "breaks.json").read_text())
+    assert [b["break"] for b in rec["breaks"]] == list(breaks.ORDER)
+    assert [b["n"] for b in rec["breaks"]] == [1, 2, 3]
+    assert cli("next", "--repo", str(repo), "--out", str(out)).returncode == 1
+    v = cli("verify", "--out", str(out))
+    assert v.returncode == 0 and v.stdout.count("PASS") == 3, v.stdout
+
+
+# ---------------------------------------------------------------------------
+# verify fails when no break was applied
+# ---------------------------------------------------------------------------
+
+def test_verify_fails_with_no_breaks_json(tmp_path):
+    p = cli("verify", "--out", str(tmp_path / "out"), "--writ", sys.executable)
+    assert p.returncode == 1
+    assert p.stdout.startswith("FAIL no break recorded") and p.stdout.count("\n") == 1
+
+
+@needs_brew
+@pytest.mark.parametrize("name", breaks.ORDER)
+def test_verify_fails_when_the_break_is_recorded_but_not_applied(prepared, name):
+    """A breaks.json that claims a break the repository does not show is a
+    kit bug, and verify says FAIL."""
+    repo, out, info = prepared
+    state = {"refusal": {"file": "app.py", "writer_session": "none"},
+             "killed-hook": {"file": "models.py", "pid": breaks.DEAD_PID},
+             "stale-claim": {"spec": "tidy-readme-0000"}}[name]
+    breaks.save_record(out, {"repo": str(repo), "breaks": [
+        {"n": 1, "break": name, "applied_at": breaks.now_iso(), "done_at": breaks.now_iso(),
+         "expected_check": breaks.EXPECTED_CHECK[name], "state": state}]})
+    p = cli("verify", "--out", str(out))
+    assert p.returncode == 1 and p.stdout.startswith(f"FAIL break 1 {name}"), p.stdout
+
+
+# ---------------------------------------------------------------------------
+# The persona form: `wt step` applies the break before a marked item
+# ---------------------------------------------------------------------------
+
+@needs_brew
+def test_wt_step_applies_a_break_only_before_a_marked_item(prepared):
+    repo, out, _ = prepared
+    wt.cmd_start(out, "S3", repo, "test")
+    sj = json.loads((out / "session.json").read_text())
+    sj.update(breaks="auto", writ=BREW)
+    (out / "session.json").write_text(json.dumps(sj))
+    env = dict(os.environ, WT_OUT=str(out))
+    run = lambda *a: subprocess.run([sys.executable, str(KIT / "wt.py"), *a], env=env,  # noqa: E731
+                                    capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    p = run("step", "S3.1")
+    assert p.returncode == 0 and "S3.1" in p.stdout and "refus" not in p.stdout.lower()
+    rec = json.loads((out / "breaks.json").read_text())
+    assert [b["break"] for b in rec["breaks"]] == ["refusal"]
+    assert rec["verifications"][-1]["results"][0]["ok"] is True
+    run("step", "S3.2")
+    assert len(json.loads((out / "breaks.json").read_text())["breaks"]) == 1
+    run("step", "S3.3")
+    rec = json.loads((out / "breaks.json").read_text())
+    assert [b["break"] for b in rec["breaks"]] == ["refusal", "killed-hook"]
+    assert [(r["n"], r["ok"]) for r in rec["verifications"][-1]["results"]] == [(2, True)]
+    r = run("reveal")
+    assert r.stdout.startswith("break 1: a second Claude Code session") and "app.py" in r.stdout
+
+
+def test_s3_checklist_marks_exactly_three_break_items():
+    cl = wt.parse_checklist(KIT / "checklists" / "S3.md")
+    marked = [it["id"] for it in cl["items"] if wt.BREAK_MARK in it["text"]]
+    assert marked == ["S3.2", "S3.4", "S3.6"]
+
+
+# ---------------------------------------------------------------------------
+# Scorer: measure 6, S3 only
+# ---------------------------------------------------------------------------
+
+def s3_out(tmp_path: Path, notes: list, entries: list, script: str = "S3") -> Path:
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "session.json").write_text(json.dumps(
+        {"script": str(KIT / "checklists" / f"{script}.md"), "script_id": script,
+         "repo": str(tmp_path), "walker": "t"}))
+    (out / "notes.md").write_text("".join(f"{at} [{k}] {t}\n" for at, k, t in notes))
+    (out / "transcript.jsonl").write_text("")
+    (out / "breaks.json").write_text(json.dumps({"breaks": entries}))
+    return out
+
+
+ENTRIES = [
+    {"n": 1, "break": "refusal", "done_at": "2026-11-28T10:01:00.000Z",
+     "expected_check": "left_out", "state": {"file": "app.py"}},
+    {"n": 2, "break": "killed-hook", "done_at": "2026-11-28T10:05:00.000Z",
+     "expected_check": "hook_killed", "state": {"file": "models.py"}},
+    {"n": 3, "break": "stale-claim", "done_at": "2026-11-28T10:09:00.000Z",
+     "expected_check": "stale_claim", "state": {"spec": "tidy-readme-ab12"}},
+]
+
+
+def test_scorer_s3_diagnosis_yes_no_per_break_from_notes_and_breaks_json(tmp_path):
+    out = s3_out(tmp_path, [
+        ("2026-11-28T10:00:30.000Z", "diagnosis", "nothing yet, written before break 1"),
+        ("2026-11-28T10:02:00.000Z", "diagnosis", "app.py has unsealed changes; I would seal it"),
+        ("2026-11-28T10:06:00.000Z", "diagnosis", "the hook was killed before it sealed models.py"),
+        ("2026-11-28T10:10:00.000Z", "diagnosis",
+         "spec tidy-readme-ab12 is held by a session that has exited; release it with --stale"),
+    ], ENTRIES)
+    sc = wt.score(out)
+    d = sc["diagnosis"]
+    assert [x["matched"] for x in d] == ["no", "yes", "yes"]
+    assert d[0]["diagnosis"] == ["app.py has unsealed changes; I would seal it"]
+    assert d[0]["refs"] == ["notes.md line 2"]
+    text = wt.render(sc)
+    assert "6. Diagnosis matched truth (breaks.json): 2 of 3" in text
+    assert "break 1 refusal: no;" in text and "break 3 stale-claim: yes;" in text
+
+
+def test_scorer_s3_no_diagnosis_note_is_no(tmp_path):
+    out = s3_out(tmp_path, [("2026-11-28T10:02:00.000Z", "note", "app.py was refused")],
+                 ENTRIES[:1])
+    d = wt.score(out)["diagnosis"]
+    assert d[0]["matched"] == "no" and d[0]["why"] == "no diagnosis note after this break"
+
+
+def test_scorer_s3_refusal_named_with_file_is_yes(tmp_path):
+    out = s3_out(tmp_path, [("2026-11-28T10:02:00.000Z", "diagnosis",
+                             "another agent overwrote app.py and writ refused to seal it")],
+                 ENTRIES[:1])
+    assert wt.score(out)["diagnosis"][0]["matched"] == "yes"
+
+
+def test_scorer_sixth_field_only_for_s3(tmp_path):
+    out = s3_out(tmp_path, [], ENTRIES, script="S1")
+    sc = wt.score(out)
+    assert sc["diagnosis"] is None and "6. Diagnosis" not in wt.render(sc)
+
+
+def test_scorer_s3_without_breaks_json_says_so(tmp_path):
+    out = s3_out(tmp_path, [], ENTRIES)
+    (out / "breaks.json").unlink()
+    assert "6. Diagnosis matched truth: no breaks.json in this run" in wt.render(wt.score(out))

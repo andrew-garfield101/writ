@@ -119,6 +119,11 @@ def test_refusal_break_hook_refuses_and_doctor_reports_the_file(prepared):
     assert '"seal_refused"' in events and st["writer_identity"] in events
     res = breaks.verify(out, BREW)
     assert [r["ok"] for r in res] == [True], res
+    # 0.4.6 has no seal_refused check: held to the 0.4.7 rule, it fails, and
+    # says which check it wanted.
+    forced = breaks.verify(out, BREW, refusal_mode="seal_refused")
+    assert [r["ok"] for r in forced] == [False]
+    assert "no seal_refused finding naming its state" in forced[0]["line"], forced
 
 
 @needs_brew
@@ -291,3 +296,100 @@ def test_scorer_s3_without_breaks_json_says_so(tmp_path):
     out = s3_out(tmp_path, [], ENTRIES)
     (out / "breaks.json").unlink()
     assert "6. Diagnosis matched truth: no breaks.json in this run" in wt.render(wt.score(out))
+
+
+# ---------------------------------------------------------------------------
+# Finding 241 (0.4.7 item 1): the refusal break's check follows the binary
+# ---------------------------------------------------------------------------
+
+CHECKS_046 = ["store_integrity", "stale_claim", "committed_spec_seal", "unsealed_at_risk",
+              "version_skew", "left_out", "hook_killed"]
+CHECKS_047 = CHECKS_046 + ["seal_refused"]
+
+
+def test_refusal_check_auto_reads_checks_run_and_a_forced_mode_wins():
+    assert breaks.refusal_check(CHECKS_046) == "left_out"
+    assert breaks.refusal_check(CHECKS_047) == "seal_refused"
+    assert breaks.refusal_check([]) == "left_out"
+    assert breaks.refusal_check(CHECKS_046, "seal_refused") == "seal_refused"
+    assert breaks.refusal_check(CHECKS_047, "left_out") == "left_out"
+    assert breaks.expected_check("killed-hook", CHECKS_047) == "hook_killed"
+    assert breaks.expected_check("stale-claim", CHECKS_047, "seal_refused") == "stale_claim"
+
+
+def fake_refusal(tmp_path: Path) -> Path:
+    """A breaks.json with one refusal on app.py and the hooks.log records that
+    prove it (a start naming the writer's session, then the refused record
+    from the same pid); doctor itself is replaced in each test."""
+    repo = tmp_path / "repo"
+    (repo / ".writ").mkdir(parents=True)
+    (repo / ".writ" / "hooks.log").write_text(
+        breaks.compact({"event": "PostToolUse", "outcome": "start", "session": "sess-w",
+                        "pid": 4242}) + "\n"
+        + breaks.compact({"event": "PostToolUse", "outcome": "refused", "path": "app.py",
+                          "agent": "claude-code-w", "pid": 4242}) + "\n")
+    out = tmp_path / "out"
+    breaks.save_record(out, {"repo": str(repo), "breaks": [
+        {"n": 1, "break": "refusal", "applied_at": breaks.now_iso(),
+         "done_at": breaks.now_iso(), "expected_check": "left_out",
+         "state": {"file": "app.py", "writer_session": "sess-w"}}]})
+    return out
+
+
+def finding(check: str, path: str = "app.py") -> dict:
+    return {"check": check, "severity": "yellow", "message": f"{check} on {path}",
+            "fix_command": f"writ seal --paths {path} --auto --allow-removals {path}",
+            "paths": [path]}
+
+
+@pytest.mark.parametrize("checks_run,found,mode,ok,why", [
+    # 0.4.6: no seal_refused check; the refusal shows as left_out.
+    (CHECKS_046, ["left_out"], "auto", True, None),
+    (CHECKS_046, ["left_out"], "seal_refused", False, "no seal_refused finding"),
+    # 0.4.7: seal_refused, and left_out is gone for that path.
+    (CHECKS_047, ["seal_refused"], "auto", True, None),
+    (CHECKS_047, ["seal_refused"], "seal_refused", True, None),
+    (CHECKS_047, ["left_out"], "auto", False, "no seal_refused finding"),
+    (CHECKS_047, ["seal_refused", "left_out"], "auto", False,
+     "left_out still reported for app.py beside seal_refused (finding 241)"),
+])
+def test_verify_refusal_expectation_follows_the_binary(tmp_path, monkeypatch, checks_run,
+                                                        found, mode, ok, why):
+    """The breaks.json says left_out (applied by 0.4.6); verify judges by the
+    binary verifying it, so one session can be checked on either."""
+    out = fake_refusal(tmp_path)
+    monkeypatch.setattr(breaks, "doctor", lambda repo, writ_bin: {
+        "checks_run": checks_run, "findings": [finding(c) for c in found], "_rc": 1})
+    res = breaks.verify(out, "writ", refusal_mode=mode)
+    assert [r["ok"] for r in res] == [ok], res
+    want = breaks.refusal_check(checks_run, mode)
+    assert res[0]["expected_check"] == want
+    if ok:
+        assert res[0]["line"] == f"PASS break 1 refusal: doctor reports {want} and hooks.log has the refusal"
+    else:
+        assert why in res[0]["line"], res[0]["line"]
+    saved = json.loads((out / "breaks.json").read_text())["verifications"][-1]["results"][0]
+    assert saved["expected_check"] == want
+
+
+def test_verify_cli_takes_refusal_check(tmp_path):
+    p = cli("verify", "--help")
+    assert "--refusal-check" in p.stdout and "seal_refused" in p.stdout
+
+
+UNDER_TEST = Path(os.environ.get("WT_WRIT_UNDER_TEST",
+                                 KIT.parent.parent / "target" / "release" / "writ"))
+
+
+@pytest.mark.skipif(not UNDER_TEST.exists(), reason=f"needs a writ build at {UNDER_TEST} "
+                    "(set WT_WRIT_UNDER_TEST)")
+@pytest.mark.xfail(strict=True, reason="finding 241: no seal_refused doctor check until 0.4.7 "
+                   "item 1 lands (Amis); strict, so the marker comes off when it does")
+def test_f241_refusal_break_verifies_as_seal_refused_on_the_build_under_test(tmp_path):
+    repo = small_repo(tmp_path)
+    breaks.prepare(repo, str(UNDER_TEST))
+    out = tmp_path / "out"
+    entry = breaks.apply_break("refusal", repo, out, str(UNDER_TEST))
+    assert entry["expected_check"] == "seal_refused", entry
+    res = breaks.verify(out, str(UNDER_TEST), refusal_mode="seal_refused")
+    assert [r["ok"] for r in res] == [True], [r["line"] for r in res]

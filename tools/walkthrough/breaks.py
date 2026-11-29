@@ -8,6 +8,7 @@ with writ into one broken state, from the outside, and record the truth.
     breaks.py stale-claim [--repo REPO] [--out OUT] [--writ BIN]
     breaks.py next        [--repo REPO] [--out OUT] [--writ BIN]
     breaks.py verify      [--out OUT] [--writ BIN] [--break NAME | --last]
+                          [--refusal-check auto|seal_refused|left_out]
 
 prepare makes the S3 starting point: a git repository with writ initialized
 and one agent task finished and sealed, not yet committed. By default the
@@ -37,6 +38,14 @@ plus the doctor check that state must produce. `verify` runs `writ doctor
 pass or fail, per recorded break; a break that does not produce its finding
 is a kit bug, not a writ finding.
 
+The refusal's check depends on the binary (finding 241, 0.4.7 item 1): a writ
+that runs a `seal_refused` check (it is in doctor's `checks_run`) must report
+the refused path as `seal_refused` and not as `left_out`; writ 0.4.6 has no
+such check and reports it as `left_out`. `--refusal-check auto` (the default)
+reads `checks_run`, not the version, because a dev build says 0.4.6 until the
+bump; `--refusal-check seal_refused` holds a release candidate to the 0.4.7
+rule even if the check went missing.
+
 REPO and OUT default to the walkthrough session in WT_OUT (its session.json
 names the repository). Runs on Python 3.9 and later.
 """
@@ -60,10 +69,15 @@ BREW_WRIT = "/opt/homebrew/bin/writ"
 ORDER = ("refusal", "killed-hook", "stale-claim")
 # The doctor check each break's state produces. writ 0.4.6 has no doctor
 # check for a hook refusal: the refused write is on disk and unsealed, and
-# doctor reports it as left_out (finding 241). verify also checks the refusal
-# itself is in hooks.log, so the break is proven either way.
+# doctor reports it as left_out (finding 241). From 0.4.7 (item 1) it is
+# seal_refused, and left_out is not emitted for that path; see
+# refusal_check(). verify also checks the refusal itself is in hooks.log, so
+# the break is proven either way.
 EXPECTED_CHECK = {"refusal": "left_out", "killed-hook": "hook_killed",
                   "stale-claim": "stale_claim"}
+REFUSAL_CHECK = "seal_refused"       # writ 0.4.7 and later
+REFUSAL_CHECK_046 = "left_out"       # writ 0.4.6
+REFUSAL_CHECK_MODES = ("auto", REFUSAL_CHECK, REFUSAL_CHECK_046)
 DEAD_PID = 4_000_001  # above every platform's pid_max: no process holds it
 FIXTURE_EMAIL = "fixture@example.invalid"
 SCRUB_PREFIXES = ("CLAUDE_CODE_", "CLAUDE_SESSION", "ANTHROPIC_SESSION", "CODEX_")
@@ -445,14 +459,29 @@ def save_record(out: Path, rec: dict) -> None:
     tmp.replace(out / "breaks.json")
 
 
+def refusal_check(checks_run: List[str], mode: str = "auto") -> str:
+    """The check the refusal break must produce: forced by mode, or (auto)
+    seal_refused when this writ runs that check, else 0.4.6's left_out."""
+    if mode != "auto":
+        return mode
+    return REFUSAL_CHECK if REFUSAL_CHECK in (checks_run or []) else REFUSAL_CHECK_046
+
+
+def expected_check(name: str, checks_run: List[str], mode: str = "auto") -> str:
+    return refusal_check(checks_run, mode) if name == "refusal" else EXPECTED_CHECK[name]
+
+
 def apply_break(name: str, repo: Path, out: Path, writ_bin: str) -> dict:
     rec = load_record(out)
     rec.setdefault("repo", str(repo))
     rec.setdefault("writ", writ_bin)
     started = now_iso()
     state = BREAKS[name](repo, writ_bin)
+    expected = EXPECTED_CHECK[name]
+    if name == "refusal":
+        expected = refusal_check(doctor(repo, writ_bin).get("checks_run", []))
     entry = {"n": len(rec["breaks"]) + 1, "break": name, "applied_at": started,
-             "done_at": now_iso(), "expected_check": EXPECTED_CHECK[name], "state": state}
+             "done_at": now_iso(), "expected_check": expected, "state": state}
     rec["breaks"].append(entry)
     save_record(out, rec)
     return entry
@@ -473,13 +502,16 @@ def doctor(repo: Path, writ_bin: str) -> dict:
     return v
 
 
-def finding_for(entry: dict, findings: List[dict]) -> Optional[dict]:
-    """The doctor finding that names this break's state."""
+def finding_for(entry: dict, findings: List[dict],
+                check: Optional[str] = None) -> Optional[dict]:
+    """The doctor finding of `check` (default: the recorded one) that names
+    this break's state."""
     st = entry.get("state", {})
+    check = check or entry["expected_check"]
     keys = {"refusal": [st.get("file")], "killed-hook": [st.get("file")],
             "stale-claim": [st.get("spec")]}[entry["break"]]
     for f in findings:
-        if f.get("check") != entry["expected_check"]:
+        if f.get("check") != check:
             continue
         blob = json.dumps(f)
         if all(k and k in blob for k in keys):
@@ -488,9 +520,11 @@ def finding_for(entry: dict, findings: List[dict]) -> Optional[dict]:
 
 
 def verify(out: Path, writ_bin: str, only: Optional[str] = None,
-           last: bool = False) -> List[dict]:
+           last: bool = False, refusal_mode: str = "auto") -> List[dict]:
     """Check each recorded break (or only the named one, or only the newest:
-    an earlier break the walker has since fixed is expected to fail)."""
+    an earlier break the walker has since fixed is expected to fail). The
+    refusal's check is resolved against the binary verifying, not the one
+    that applied the break (see refusal_check)."""
     rec = load_record(out)
     entries = [b for b in rec.get("breaks", []) if not only or b["break"] == only]
     entries = entries[-1:] if last else entries
@@ -501,23 +535,29 @@ def verify(out: Path, writ_bin: str, only: Optional[str] = None,
     findings = v.get("findings", [])
     results = []
     for e in entries:
-        f = finding_for(e, findings)
+        want = expected_check(e["break"], v.get("checks_run", []), refusal_mode)
+        f = finding_for(e, findings, want)
         why = []
         if f is None:
-            why.append(f"no {e['expected_check']} finding naming its state; doctor checks seen: "
+            why.append(f"no {want} finding naming its state; doctor checks seen: "
                        f"{sorted({x.get('check') for x in findings}) or 'none'}")
+        if e["break"] == "refusal" and want == REFUSAL_CHECK and finding_for(
+                e, findings, REFUSAL_CHECK_046):
+            why.append(f"{REFUSAL_CHECK_046} still reported for {e['state'].get('file')} "
+                       f"beside {REFUSAL_CHECK} (finding 241)")
         if e["break"] == "refusal" and not refused_record(
                 Path(rec["repo"]), e["state"].get("writer_session", ""), e["state"].get("file", "")):
             why.append("no `refused` record for its file in hooks.log")
         ok = not why
-        line = (f"PASS break {e['n']} {e['break']}: doctor reports {e['expected_check']}"
+        line = (f"PASS break {e['n']} {e['break']}: doctor reports {want}"
                 + (" and hooks.log has the refusal" if e["break"] == "refusal" else "")
                 if ok else f"FAIL break {e['n']} {e['break']}: " + "; ".join(why))
         results.append({"break": e["break"], "n": e["n"], "ok": ok, "line": line,
-                        "finding": f})
+                        "expected_check": want, "finding": f})
     rec.setdefault("verifications", []).append(
         {"at": now_iso(), "doctor_rc": v.get("_rc"),
-         "results": [{k: r[k] for k in ("n", "break", "ok", "finding")} for r in results]})
+         "results": [{k: r[k] for k in ("n", "break", "ok", "expected_check", "finding")}
+                     for r in results]})
     save_record(out, rec)
     return results
 
@@ -553,6 +593,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     v.add_argument("--out"); v.add_argument("--writ", default=BREW_WRIT)
     v.add_argument("--break", dest="only", choices=ORDER)
     v.add_argument("--last", action="store_true", help="only the newest break")
+    v.add_argument("--refusal-check", choices=REFUSAL_CHECK_MODES, default="auto",
+                   help="the refusal's check: auto (seal_refused when this writ runs that "
+                        "check, else left_out as on 0.4.6), or force one")
     a = ap.parse_args(argv)
     if not Path(a.writ).exists():
         sys.exit(f"no writ at {a.writ}")
@@ -565,7 +608,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                                          else None)
         if out is None:
             sys.exit("give --out or set WT_OUT")
-        results = verify(out, a.writ, a.only, a.last)
+        results = verify(out, a.writ, a.only, a.last, a.refusal_check)
         for r in results:
             print(r["line"])
         return 0 if all(r["ok"] for r in results) else 1

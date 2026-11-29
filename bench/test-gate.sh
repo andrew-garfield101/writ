@@ -206,6 +206,8 @@ EXPECTED_IGNORED = {
     "f241_writer_merges_bravos_lines_back_and_its_next_edit_seals_and_clears_it",  # 241
     "f241_a_third_identity_sealing_the_path_clears_it_without_the_fix",  # 241
     "f247_writer_whose_only_seal_was_refused_is_not_counted_as_a_live_claim",  # 247
+    "f241_own_lines_hook_refusal_is_a_seal_refused_finding_from_hooks_log",  # 241 own lines (CC ruling 2026-11-29)
+    "f249_finish_commits_the_done_specs_sealed_content_and_says_so_in_one_line",  # 249 (finish_249.rs, item 15)
 }
 # Gate checks waiting on an implementation: reported, not failed, and a
 # problem once they pass (remove the entry then), like EXPECTED_IGNORED.

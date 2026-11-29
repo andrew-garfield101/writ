@@ -697,3 +697,114 @@ fn g247_writer_with_a_landed_seal_is_counted_as_a_live_claim() {
         v["info"]
     );
 }
+
+// ── Own lines refusal (CC ruling 2026-11-29: in item 1's scope) ────────
+
+/// The own lines shape (finding 102 through the hook, finding 144's rule):
+/// alpha's hook seals two lines it inserted under its spec `sa`; bravo then
+/// seals an edit of line 30 on the same file and keeps its claim; alpha
+/// writes a version that keeps bravo's line, lacks its own two lines and
+/// carries a line no seal knows. Another agent worked on the path since
+/// alpha's seal, so the hook does not take the 144 path and refuses ("it
+/// drops 2 line(s) your spec sealed earlier (agent bravo worked on it
+/// since)"). The fixture then removes the refusal's events.jsonl record so
+/// hooks.log is the only source doctor can read. (With bravo's spec done,
+/// writ does not count bravo as having worked on it since, and the hook
+/// seals alpha's write with the removal recorded: no refusal.)
+fn own_refused(tag: &str) -> (Project, String) {
+    let p = Project::new(tag);
+    p.spec("sa", ALPHA);
+    let with_alpha = numbered(40, &[]).replacen("line 5\n", "line 5\nalpha one\nalpha two\n", 1);
+    p.write(PATH, &with_alpha);
+    assert!(
+        p.edit(ALPHA, "sess-a", "Edit").is_empty(),
+        "fixture: alpha's first edit seals"
+    );
+    p.spec("sb", BRAVO);
+    p.write(PATH, &with_alpha.replacen("line 30\n", "line 30 B\n", 1));
+    assert!(
+        p.edit(BRAVO, "sess-b", "Edit").is_empty(),
+        "fixture: bravo's edit seals"
+    );
+    p.write(PATH, &format!("{}foreign tail\n", bravo_version()));
+    let told = p.edit(ALPHA, "sess-a", "Write");
+    assert_eq!(
+        told.len(),
+        1,
+        "fixture: alpha's own line removal is refused"
+    );
+    assert!(
+        told[0].contains("your spec sealed earlier"),
+        "fixture: the own lines refusal, not the foreign one: {told:?}"
+    );
+    assert_eq!(p.hook_refused_records().len(), 1, "fixture: hooks.log");
+    // On 8c21c6d the own lines refusal IS in events.jsonl too (the seal
+    // path records every refusal). Strip it, so this test holds doctor to
+    // hooks.log as a source on its own (CC's ruling: hooks.log is the source
+    // for this shape).
+    assert!(
+        p.refused_events().iter().any(|e| e["agent_id"] == ALPHA),
+        "fixture: events.jsonl records the own lines refusal"
+    );
+    let kept: String = p
+        .read(".writ/security/events.jsonl")
+        .lines()
+        .filter(|l| !l.contains("\"seal_refused\""))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    p.write(".writ/security/events.jsonl", &kept);
+    assert!(
+        p.refused_events().is_empty(),
+        "fixture: hooks.log is the only source"
+    );
+    (p, told.into_iter().next().unwrap())
+}
+
+#[test]
+#[ignore = "finding 241: own lines refusal is not a seal_refused doctor finding yet (0.4.7 item 1, Amis)"]
+fn f241_own_lines_hook_refusal_is_a_seal_refused_finding_from_hooks_log() {
+    let (p, told) = own_refused("own");
+    let (v, _) = p.doctor_json();
+    let refused: Vec<&Value> = findings(&v, "seal_refused")
+        .into_iter()
+        .filter(|f| names_path(f))
+        .collect();
+    assert_eq!(
+        refused.len(),
+        1,
+        "241 (own lines): one seal_refused finding for {PATH}; doctor checks seen: {:?}\n{v:#}",
+        v["findings"]
+            .as_array()
+            .map(|a| a.iter().map(|f| f["check"].clone()).collect::<Vec<_>>())
+    );
+    let f = refused[0];
+    assert_eq!(f["severity"], "yellow", "{f}");
+    let msg = f["message"].as_str().unwrap_or_default();
+    assert!(
+        msg.contains(ALPHA) && msg.contains("sa") && msg.contains("refused"),
+        "241 (own lines): message names the writer, its spec and the refusal: {msg}"
+    );
+    let hook_fix = told
+        .rsplit_once("fix: ")
+        .map(|(_, c)| c.trim().to_string())
+        .unwrap_or_else(|| panic!("hook line has a fix: {told}"));
+    assert_eq!(
+        f["fix_command"].as_str(),
+        Some(hook_fix.as_str()),
+        "241 (own lines): doctor's fix is the refusal's own line"
+    );
+    assert!(
+        hook_fix.contains(&format!("--allow-removals {PATH}")),
+        "{hook_fix}"
+    );
+    assert_eq!(f["needs_human"], false, "{f}");
+    assert_eq!(
+        f["anyone_may_fix"], false,
+        "who is the writer or a human: {f}"
+    );
+    assert_no_refused_seal_offered(&v);
+    // Running it clears the finding in one step.
+    let out = p.sh(Who::Person, &hook_fix);
+    assert!(out.status.success(), "the fix runs: {}", text(&out));
+    assert_cleared(&p.doctor_json().0, "241 (own lines) after the fix");
+}

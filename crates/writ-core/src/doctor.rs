@@ -43,6 +43,10 @@ pub const CHECK_LEFT_OUT: &str = "left_out";
 /// Ruling 213 (0.4.6): a hook firing that wrote its `start` record and no
 /// `end` since the last finish: Claude Code killed it at its timeout.
 pub const CHECK_HOOK_KILLED: &str = "hook_killed";
+/// Finding 241 (0.4.7): a seal over sealed lines was refused (hook or hand)
+/// and the path is still unsealed: the refusal stands. Its fix is the
+/// refusal's own line, for the writer or a human.
+pub const CHECK_SEAL_REFUSED: &str = "seal_refused";
 
 /// Ruling 183: the test-fixture switch `[seal] foreign_line_check = false`
 /// is set (a needs-human yellow; not in [`CHECK_IDS`], which lists the six
@@ -53,10 +57,11 @@ pub const CHECK_SEAL_CHECK_DISABLED: &str = "seal_check_disabled";
 pub const SEAL_CHECK_DISABLED_PHRASE: &str = "foreign-line check on seal is disabled in config";
 
 /// Every check id, in the order the fast tier runs them.
-pub const CHECK_IDS: [&str; 7] = [
+pub const CHECK_IDS: [&str; 8] = [
     CHECK_STORE_INTEGRITY,
     CHECK_STALE_CLAIM,
     CHECK_COMMITTED_SPEC_SEAL,
+    CHECK_SEAL_REFUSED,
     CHECK_UNSEALED_AT_RISK,
     CHECK_VERSION_SKEW,
     CHECK_LEFT_OUT,
@@ -574,6 +579,14 @@ pub fn run(repo: &Repository) -> WritResult<DoctorReport> {
     done(CHECK_COMMITTED_SPEC_SEAL, &mut checks_run, &mut lap);
 
     let pending = repo.state()?.changes;
+    let refusals = crate::hook_log::refusals_in(repo.writ_dir());
+    let refused = check_seal_refused(repo, &specs, &pending, &refusals, &claimed)?;
+    // Finding 241: a standing refusal is the one finding for its path;
+    // left_out and unsealed_at_risk would offer the seal writ refuses.
+    claimed.extend(refused.iter().flat_map(|f| f.paths.clone()));
+    findings.extend(refused);
+    done(CHECK_SEAL_REFUSED, &mut checks_run, &mut lap);
+
     let ctx = PendingContext::build(repo, &specs, &pending, &config, now, &claimed)?;
     let at_risk = check_unsealed_at_risk(repo.root(), &ctx, &config, &actor);
     claimed.extend(at_risk.iter().flat_map(|f| f.paths.clone()));
@@ -595,7 +608,9 @@ pub fn run(repo: &Repository) -> WritResult<DoctorReport> {
 
     let mut report = DoctorReport::from_findings(findings, checks_run, started);
     report.check_ms = check_ms;
-    report.info.extend(watch_line(repo.writ_dir(), &specs));
+    report
+        .info
+        .extend(watch_line(repo.writ_dir(), &specs, &refusals));
     report.info.extend(tracked_hidden_line(repo.root()));
     apply_survival_state(repo, &mut report);
     report.next_action = next_action(&report.findings, &specs);
@@ -623,6 +638,11 @@ pub fn next_action(findings: &[DoctorFinding], specs: &[crate::spec::Spec]) -> S
         return fix_or_decide(f);
     }
     if let Some(f) = findings.iter().find(|f| f.anyone_may_fix) {
+        return fix_or_decide(f);
+    }
+    // Finding 241: a standing refusal comes before finishing; finish would
+    // commit the sealed version and leave the working file's removal out.
+    if let Some(f) = findings.iter().find(|f| f.check == CHECK_SEAL_REFUSED) {
         return fix_or_decide(f);
     }
     let mut waiting: Vec<&str> = specs
@@ -1673,11 +1693,27 @@ fn git_head_blobs(root: &Path) -> Option<impl Fn(&str) -> Option<git2::Oid>> {
 /// whose holder process is alive (the `stale_claim` verdict, so `ps` runs
 /// only when two holders could be judged). Never a finding: watch is
 /// optional, the hook seals and finish converges without it.
-fn watch_line(writ_dir: &Path, specs: &[crate::spec::Spec]) -> Option<String> {
+///
+/// Finding 247: a holder with a refusal recorded and no seal on any of its
+/// open claims (its only seal was refused) is not counted: it has nothing
+/// for watch to converge, and the seal_refused finding already names it.
+fn watch_line(
+    writ_dir: &Path,
+    specs: &[crate::spec::Spec],
+    refusals: &[crate::hook_log::Refusal],
+) -> Option<String> {
+    let only_refused = |holder: &str| {
+        refusals.iter().any(|r| r.agent == holder)
+            && specs
+                .iter()
+                .filter(|s| spec_is_open(s) && s.claimed_by.as_deref() == Some(holder))
+                .all(|s| s.sealed_by.is_empty())
+    };
     let mut holders: Vec<&str> = specs
         .iter()
         .filter(|s| spec_is_open(s) && s.claimed_pid.is_some())
         .filter_map(|s| s.claimed_by.as_deref())
+        .filter(|h| !only_refused(h))
         .collect();
     holders.sort_unstable();
     holders.dedup();
@@ -1689,6 +1725,7 @@ fn watch_line(writ_dir: &Path, specs: &[crate::spec::Spec]) -> Option<String> {
         .filter(|s| spec_is_open(s) && s.claimed_pid.is_some())
         .filter(|s| matches!(stale_verdict_here(writ_dir, s), StaleVerdict::Alive(_)))
         .filter_map(|s| s.claimed_by.as_deref())
+        .filter(|h| !only_refused(h))
         .collect();
     live.sort_unstable();
     live.dedup();
@@ -1730,6 +1767,117 @@ fn tracked_hidden_line(root: &Path) -> Option<String> {
         hidden.len(),
         shown.join(", ")
     ))
+}
+
+// ---------------------------------------------------------------------------
+// Check 4a: a standing refusal (finding 241)
+// ---------------------------------------------------------------------------
+
+/// Finding 241: for each pending path whose newest recorded refusal (hook
+/// or hand seal, over sealed lines) has no successful seal of the path
+/// after it, one `seal_refused` finding. The fix is the refusal's own
+/// line, which records the removal on purpose: a decision for the writer
+/// or a human, never "any agent" (CC's ruling). Merging their lines back
+/// is the other way out, named in the message; it has no line to paste.
+/// Paths another check reported (`skip`) are left to it.
+fn check_seal_refused(
+    repo: &Repository,
+    specs: &[crate::spec::Spec],
+    pending: &[crate::state::FileState],
+    refusals: &[crate::hook_log::Refusal],
+    skip: &std::collections::HashSet<String>,
+) -> WritResult<Vec<DoctorFinding>> {
+    if refusals.is_empty() {
+        return Ok(Vec::new());
+    }
+    let wanted: std::collections::HashSet<&str> = pending
+        .iter()
+        .map(|f| f.path.as_str())
+        .filter(|p| !skip.contains(*p))
+        .collect();
+    let latest = crate::hook_log::latest_per_path(refusals, &wanted);
+    let Some(oldest) = latest.values().map(|r| r.ts).min() else {
+        return Ok(Vec::new());
+    };
+    let sealed_at = newest_seals_since(repo, specs, oldest, &latest)?;
+    let mut out = Vec::new();
+    for (path, r) in latest {
+        if sealed_at.get(&path).is_some_and(|t| *t > r.ts) {
+            continue;
+        }
+        out.push(seal_refused_finding(&path, &r));
+    }
+    Ok(out)
+}
+
+/// The newest seal time of each path in `paths` among seals made after
+/// `since`, on any spec (a seal by anyone clears a refusal). Only specs
+/// active since then are read, newest seal first, so the cost follows the
+/// seals made after the oldest standing refusal, not the history.
+fn newest_seals_since<V>(
+    repo: &Repository,
+    specs: &[crate::spec::Spec],
+    since: chrono::DateTime<chrono::Utc>,
+    paths: &std::collections::BTreeMap<String, V>,
+) -> WritResult<std::collections::HashMap<String, chrono::DateTime<chrono::Utc>>> {
+    let mut out: std::collections::HashMap<String, chrono::DateTime<chrono::Utc>> =
+        Default::default();
+    for spec in specs
+        .iter()
+        .filter(|s| !s.sealed_by.is_empty() && s.last_activity.max(s.updated_at) >= since)
+    {
+        for id in spec.sealed_by.iter().rev() {
+            let seal = match repo.load_seal(id) {
+                Ok(seal) => seal,
+                Err(WritError::ObjectNotFound(_)) => continue,
+                Err(e) => return Err(e),
+            };
+            if seal.timestamp <= since {
+                break;
+            }
+            for c in seal.changes.iter().filter(|c| paths.contains_key(&c.path)) {
+                let at = out.entry(c.path.clone()).or_insert(seal.timestamp);
+                *at = (*at).max(seal.timestamp);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The finding for one standing refusal. The fix is the refusal's own
+/// pasteable line when it names exactly this path. An own-line refusal's
+/// record prints `<same arguments>`, so its fix is the line the hook
+/// handed the writer (`auto_seal::own_refusal`); a refusal of several
+/// paths gets the foreign-line shape for this path alone.
+fn seal_refused_finding(path: &str, r: &crate::hook_log::Refusal) -> DoctorFinding {
+    let p = shell_quote(path);
+    let fix = match r.fix_line().filter(|_| r.paths.len() == 1) {
+        Some(line) => line,
+        None if r.is_own_lines() => format!("writ seal --auto --paths {p} --allow-removals {p}"),
+        None => format!("writ seal --paths {p} --auto --allow-removals {p}"),
+    };
+    let spec = r
+        .spec
+        .as_deref()
+        .map(|s| format!(" (spec {s})"))
+        .unwrap_or_default();
+    let at = r.ts.format("%Y-%m-%dT%H:%M:%SZ");
+    let mut f = DoctorFinding::new(
+        CHECK_SEAL_REFUSED,
+        Severity::Yellow,
+        format!(
+            "writ refused to seal {path} for '{agent}'{spec} at {at}: the file on disk drops {what}; \
+             nothing sealed {path} since, so finish commits its sealed version and leaves this \
+             removal out. For '{agent}' or a human: merge those lines back into {path} and seal \
+             again, or keep this version and record the removal on purpose with the fix",
+            agent = r.agent,
+            what = r.what(),
+        ),
+        fix,
+        vec![path.to_string()],
+    );
+    f.anyone_may_fix = false;
+    f
 }
 
 // ---------------------------------------------------------------------------
@@ -2461,13 +2609,14 @@ mod tests {
         let mut ids = CHECK_IDS.to_vec();
         ids.sort();
         ids.dedup();
-        assert_eq!(ids.len(), 7);
+        assert_eq!(ids.len(), 8);
         assert_eq!(
             CHECK_IDS,
             [
                 "store_integrity",
                 "stale_claim",
                 "committed_spec_seal",
+                "seal_refused",
                 "unsealed_at_risk",
                 "version_skew",
                 "left_out",

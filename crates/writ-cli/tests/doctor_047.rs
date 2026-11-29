@@ -468,7 +468,6 @@ fn live_claim_lines(v: &Value) -> Vec<String> {
 // ── (i) doctor names the refusal ───────────────────────────────────────
 
 #[test]
-#[ignore = "finding 241: no seal_refused doctor finding yet (0.4.7 item 1, Amis)"]
 fn f241_standing_hook_refusal_is_a_seal_refused_finding_not_left_out() {
     // The owner still holding its claim does not change the finding.
     let (live, _) = refused_with("i-json-live", Bravo::Live);
@@ -494,7 +493,6 @@ fn f241_standing_hook_refusal_is_a_seal_refused_finding_not_left_out() {
 }
 
 #[test]
-#[ignore = "finding 241: no seal_refused doctor finding yet (0.4.7 item 1, Amis)"]
 fn f241_the_finding_fix_is_the_refusal_line_the_hook_handed_back() {
     let (p, told) = refused("i-same-line");
     let (v, _) = p.doctor_json();
@@ -509,7 +507,6 @@ fn f241_the_finding_fix_is_the_refusal_line_the_hook_handed_back() {
 }
 
 #[test]
-#[ignore = "finding 241: no seal_refused doctor finding yet (0.4.7 item 1, Amis)"]
 fn f241_human_doctor_text_names_the_refusal_both_ways_out_and_who() {
     let (p, _) = refused("i-text");
     let out = p.doctor_text();
@@ -545,7 +542,6 @@ fn f241_human_doctor_text_names_the_refusal_both_ways_out_and_who() {
 }
 
 #[test]
-#[ignore = "finding 241: no seal_refused doctor finding yet (0.4.7 item 1, Amis)"]
 fn f241_refusal_in_events_jsonl_alone_still_stands() {
     // The ruling's source is hooks.log OR security/events.jsonl: a rotated
     // or truncated hooks.log does not hide a refusal events.jsonl records.
@@ -604,13 +600,11 @@ fn run_fix_and_check(tag: &str, who: Who) {
 }
 
 #[test]
-#[ignore = "finding 241: no seal_refused doctor finding yet (0.4.7 item 1, Amis)"]
 fn f241_running_the_fix_as_a_person_clears_the_finding_in_one_step() {
     run_fix_and_check("ii-person", Who::Person);
 }
 
 #[test]
-#[ignore = "finding 241: no seal_refused doctor finding yet (0.4.7 item 1, Amis)"]
 fn f241_running_the_fix_as_the_writer_clears_the_finding_in_one_step() {
     run_fix_and_check("ii-writer", Who::Agent(ALPHA));
 }
@@ -618,7 +612,6 @@ fn f241_running_the_fix_as_the_writer_clears_the_finding_in_one_step() {
 // ── (iii) a later successful seal by anyone clears it ──────────────────
 
 #[test]
-#[ignore = "finding 241: no seal_refused doctor finding yet (0.4.7 item 1, Amis)"]
 fn f241_writer_merges_bravos_lines_back_and_its_next_edit_seals_and_clears_it() {
     let (p, _) = refused("iii-merge");
     assert_seal_refused(&p.doctor_json().0);
@@ -630,7 +623,6 @@ fn f241_writer_merges_bravos_lines_back_and_its_next_edit_seals_and_clears_it() 
 }
 
 #[test]
-#[ignore = "finding 241: no seal_refused doctor finding yet (0.4.7 item 1, Amis)"]
 fn f241_a_third_identity_sealing_the_path_clears_it_without_the_fix() {
     let (p, _) = refused("iii-carol");
     assert_seal_refused(&p.doctor_json().0);
@@ -648,7 +640,6 @@ fn f241_a_third_identity_sealing_the_path_clears_it_without_the_fix() {
 // ── (iv) 247: the refused writer is not a live claim in the watch line ──
 
 #[test]
-#[ignore = "finding 247: watch info line counts a writer whose only seal was refused (0.4.7 item 1, Amis)"]
 fn f247_writer_whose_only_seal_was_refused_is_not_counted_as_a_live_claim() {
     let (p, _) = refused_with("iv-watch", Bravo::Live);
     // Precondition: alpha holds an open auto spec with 0 seals (the hook
@@ -761,7 +752,6 @@ fn own_refused(tag: &str) -> (Project, String) {
 }
 
 #[test]
-#[ignore = "finding 241: own lines refusal is not a seal_refused doctor finding yet (0.4.7 item 1, Amis)"]
 fn f241_own_lines_hook_refusal_is_a_seal_refused_finding_from_hooks_log() {
     let (p, told) = own_refused("own");
     let (v, _) = p.doctor_json();

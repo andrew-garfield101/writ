@@ -171,6 +171,185 @@ fn describe(recs: &[Value]) -> Option<KilledFiring> {
     })
 }
 
+// ---------------------------------------------------------------------------
+// Refusals (finding 241, 0.4.7)
+// ---------------------------------------------------------------------------
+
+/// One recorded refusal of a seal over sealed lines, for one path: a hook
+/// `refused` record in hooks.log, or a `seal_refused` event (reason
+/// `survival_check`) in `security/events.jsonl` (hand seals write only the
+/// event; the hook writes both for a foreign-line refusal).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    pub path: String,
+    /// The identity whose seal was refused.
+    pub agent: String,
+    /// The spec the refused seal was for, when recorded.
+    pub spec: Option<String>,
+    pub ts: DateTime<Utc>,
+    /// The refusal's own text (what it drops, and its fix line).
+    pub detail: String,
+    /// Every path the same refusal named.
+    pub paths: Vec<String>,
+    /// True for a hooks.log record, false for a `seal_refused` event.
+    pub from_hook: bool,
+}
+
+impl Refusal {
+    /// The pasteable line after the refusal's last "fix: ", when it is a
+    /// complete `writ seal` command (an own-line refusal prints
+    /// `<same arguments>` instead, which is not).
+    pub fn fix_line(&self) -> Option<String> {
+        let first = self.detail.lines().next().unwrap_or_default();
+        let (_, fix) = first.rsplit_once("fix: ")?;
+        let fix = fix.trim();
+        (fix.starts_with("writ seal ") && !fix.contains('<')).then(|| fix.to_string())
+    }
+
+    /// True for a refusal of the writer's own spec's earlier lines
+    /// (finding 102), whose recorded text prints `<same arguments>`.
+    pub fn is_own_lines(&self) -> bool {
+        self.detail.starts_with("seal refused: ")
+    }
+
+    /// What the refused seal would have dropped, in the refusal's words:
+    /// its first line, without the "writ did not seal P: " lead and
+    /// without the choices and the fix that follow.
+    pub fn what(&self) -> String {
+        let mut s = self.detail.lines().next().unwrap_or_default().trim();
+        for lead in ["seal refused: "] {
+            s = s.strip_prefix(lead).unwrap_or(s);
+        }
+        if let Some((head, rest)) = s.split_once(": ") {
+            if head.starts_with("writ did not seal ") {
+                s = rest.strip_prefix("it drops ").unwrap_or(rest);
+            }
+        }
+        for stop in [
+            ". Merge their lines",
+            " are no longer in",
+            ". Nothing was sealed",
+            "; fix: ",
+        ] {
+            if let Some(i) = s.find(stop) {
+                s = &s[..i];
+            }
+        }
+        s.trim_end_matches('.').to_string()
+    }
+}
+
+/// Where `seal_refused` events are written, under `.writ/`.
+pub const EVENTS_LOG: &str = "security/events.jsonl";
+
+/// Every refusal over sealed lines recorded in hooks.log and
+/// security/events.jsonl, in file order (hooks.log first). Read only;
+/// a missing file reads as empty and an unparseable line is skipped (a
+/// record writ cannot read is not a refusal it can name).
+pub fn refusals_in(writ_dir: &Path) -> Vec<Refusal> {
+    let read = |rel: &str| std::fs::read_to_string(writ_dir.join(rel)).unwrap_or_default();
+    let hooks = read(HOOKS_LOG);
+    let events = read(EVENTS_LOG);
+    hook_refusals(&hooks)
+        .chain(event_refusals(&events))
+        .collect()
+}
+
+/// The newest refusal per path among `refusals`, for `wanted` paths only.
+/// The hook writes a hooks.log record and an event for one foreign-line
+/// refusal, the event a moment later and without the `--agent` a named
+/// subagent's fix line carries, so an event within a second of a hook
+/// record of the same identity is the same refusal and the record is kept.
+pub fn latest_per_path(
+    refusals: &[Refusal],
+    wanted: &std::collections::HashSet<&str>,
+) -> std::collections::BTreeMap<String, Refusal> {
+    let mut out: std::collections::BTreeMap<String, Refusal> = Default::default();
+    for r in refusals.iter().filter(|r| wanted.contains(r.path.as_str())) {
+        let same_refusal = |have: &Refusal| {
+            have.from_hook
+                && !r.from_hook
+                && have.agent == r.agent
+                && (r.ts - have.ts).num_milliseconds().abs() < 1000
+        };
+        if out
+            .get(&r.path)
+            .is_none_or(|have| r.ts > have.ts && !same_refusal(have))
+        {
+            out.insert(r.path.clone(), r.clone());
+        }
+    }
+    out
+}
+
+fn str_of(v: &Value, k: &str) -> Option<String> {
+    v.get(k)
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// `"outcome":"refused"` records of hooks.log, one per line (one path each).
+fn hook_refusals(text: &str) -> impl Iterator<Item = Refusal> + '_ {
+    text.lines()
+        .filter(|l| l.contains(r#""outcome":"refused""#))
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter_map(|v| {
+            let path = str_of(&v, "path")?;
+            Some(Refusal {
+                agent: str_of(&v, "agent")?,
+                spec: str_of(&v, "spec"),
+                ts: parse_ts(&str_of(&v, "ts")?)?,
+                detail: str_of(&v, "detail").unwrap_or_default(),
+                paths: vec![path.clone()],
+                from_hook: true,
+                path,
+            })
+        })
+}
+
+/// `seal_refused` events with reason `survival_check`, one per file named.
+fn event_refusals(text: &str) -> impl Iterator<Item = Refusal> + '_ {
+    text.lines()
+        .filter(|l| l.contains(r#""seal_refused""#) && l.contains(r#""survival_check""#))
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|v| v.get("event_type").and_then(Value::as_str) == Some("seal_refused"))
+        .flat_map(|v| {
+            let files: Vec<String> = v
+                .get("files")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|f| f.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let agent = str_of(&v, "agent_id");
+            let ts = str_of(&v, "timestamp").and_then(|t| parse_ts(&t));
+            let spec = v
+                .get("specs")
+                .and_then(Value::as_array)
+                .and_then(|a| a.first())
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let detail = str_of(&v, "details").unwrap_or_default();
+            files
+                .iter()
+                .filter_map(|path| {
+                    Some(Refusal {
+                        path: path.clone(),
+                        agent: agent.clone()?,
+                        spec: spec.clone(),
+                        ts: ts?,
+                        detail: detail.clone(),
+                        paths: files.clone(),
+                        from_hook: false,
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -240,5 +419,78 @@ mod tests {
         let after = parse_ts("2026-11-23T10:00:00Z");
         assert!(killed_firings(&log, after, |_| false).unwrap().is_empty());
         assert_eq!(killed_firings(&log, None, |_| false).unwrap().len(), 1);
+    }
+
+    const FOREIGN: &str = "writ did not seal app.py: it drops 12 line(s) of app.py that agent bravo sealed (spec sb, seal b48ad1c7a0e9). Merge their lines back and seal again, or keep your version and record the removal on purpose; fix: writ seal --paths app.py --auto --allow-removals app.py";
+
+    fn hook_refused(agent: &str, ts: &str, detail: &str) -> String {
+        json_line(
+            &serde_json::json!({"event": "PostToolUse", "tool": "Write", "path": "app.py",
+            "agent": agent, "spec": "sa", "outcome": "refused", "told": true,
+            "detail": detail, "ts": ts, "pid": 7}),
+        )
+    }
+
+    fn event_refused(agent: &str, ts: &str, reason: &str) -> String {
+        json_line(&serde_json::json!({"timestamp": ts, "severity": "warning",
+            "event_type": "seal_refused", "agent_id": agent, "details": FOREIGN,
+            "reason": reason, "specs": ["sa"], "files": ["app.py", "b.py"], "lines": 12}))
+    }
+
+    fn json_line(v: &Value) -> String {
+        v.to_string()
+    }
+
+    #[test]
+    fn f241_refusal_what_and_fix_line_come_from_the_refusal_text() {
+        let r = hook_refusals(&hook_refused("alpha", "2026-11-29T10:00:00.100Z", FOREIGN))
+            .next()
+            .unwrap();
+        assert_eq!(
+            r.what(),
+            "12 line(s) of app.py that agent bravo sealed (spec sb, seal b48ad1c7a0e9)"
+        );
+        assert_eq!(
+            r.fix_line().as_deref(),
+            Some("writ seal --paths app.py --auto --allow-removals app.py")
+        );
+        // An own-line refusal prints `<same arguments>`: no pasteable line.
+        let own = "seal refused: 3 line(s) that spec 'sa' sealed are no longer in app.py on disk. \
+                   No other agent has worked on app.py since your last seal of it. Nothing was sealed.\n  \
+                   app.py: line(s) 4-6\nChoose one:\n  remove them on purpose: writ seal <same arguments> --allow-removals app.py";
+        let r = hook_refusals(&hook_refused("alpha", "2026-11-29T10:00:00Z", own))
+            .next()
+            .unwrap();
+        assert_eq!(r.what(), "3 line(s) that spec 'sa' sealed");
+        assert_eq!(r.fix_line(), None);
+    }
+
+    #[test]
+    fn f241_events_count_only_survival_refusals_one_per_file() {
+        let text = [
+            event_refused("alpha", "2026-11-29T10:00:00Z", "survival_check"),
+            event_refused("alpha", "2026-11-29T10:00:01Z", "scope_violation"),
+        ]
+        .join("\n");
+        let rs: Vec<Refusal> = event_refusals(&text).collect();
+        assert_eq!(rs.len(), 2, "{rs:?}");
+        assert!(rs.iter().all(|r| r.paths.len() == 2 && !r.from_hook));
+    }
+
+    #[test]
+    fn f241_latest_per_path_keeps_the_hook_record_over_its_own_event() {
+        let hooks = hook_refused("alpha", "2026-11-29T10:00:00.100Z", FOREIGN);
+        let events = event_refused("alpha", "2026-11-29T10:00:00.100421Z", "survival_check");
+        let all: Vec<Refusal> = hook_refusals(&hooks)
+            .chain(event_refusals(&events))
+            .collect();
+        let wanted: std::collections::HashSet<&str> = ["app.py"].into_iter().collect();
+        let latest = latest_per_path(&all, &wanted);
+        assert_eq!(latest.len(), 1);
+        assert!(latest["app.py"].from_hook, "the hook record is kept");
+        // A later refusal by someone else replaces it.
+        let later = event_refused("human", "2026-11-29T10:05:00Z", "survival_check");
+        let all: Vec<Refusal> = all.into_iter().chain(event_refusals(&later)).collect();
+        assert_eq!(latest_per_path(&all, &wanted)["app.py"].agent, "human");
     }
 }

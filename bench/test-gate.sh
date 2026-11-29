@@ -197,16 +197,6 @@ EXPECTED_IGNORED = {
     "repo::tests::f222_concurrent_seals_and_updates_lose_no_sealed_by",  # 222: fix built and held out of 0.4.6 (7% over the 50x5 line); remove when 222 proper lands
     # Sprint 8 (0.4.5), assertions before the code (Bri, harness-0-4-5); remove each as it lands.
     # Sprint 11 (0.4.7) item 1, findings 241 and 247 (doctor_047.rs, Bri, assert-241-247); remove when item 1 lands.
-    "f241_standing_hook_refusal_is_a_seal_refused_finding_not_left_out",  # 241
-    "f241_the_finding_fix_is_the_refusal_line_the_hook_handed_back",  # 241
-    "f241_human_doctor_text_names_the_refusal_both_ways_out_and_who",  # 241
-    "f241_refusal_in_events_jsonl_alone_still_stands",  # 241
-    "f241_running_the_fix_as_a_person_clears_the_finding_in_one_step",  # 241
-    "f241_running_the_fix_as_the_writer_clears_the_finding_in_one_step",  # 241
-    "f241_writer_merges_bravos_lines_back_and_its_next_edit_seals_and_clears_it",  # 241
-    "f241_a_third_identity_sealing_the_path_clears_it_without_the_fix",  # 241
-    "f247_writer_whose_only_seal_was_refused_is_not_counted_as_a_live_claim",  # 247
-    "f241_own_lines_hook_refusal_is_a_seal_refused_finding_from_hooks_log",  # 241 own lines (CC ruling 2026-11-29)
     "f249_finish_commits_the_done_specs_sealed_content_and_says_so_in_one_line",  # 249 (finish_249.rs, item 15)
 }
 # Gate checks waiting on an implementation: reported, not failed, and a

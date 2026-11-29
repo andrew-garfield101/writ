@@ -383,9 +383,10 @@ UNDER_TEST = Path(os.environ.get("WT_WRIT_UNDER_TEST",
 
 @pytest.mark.skipif(not UNDER_TEST.exists(), reason=f"needs a writ build at {UNDER_TEST} "
                     "(set WT_WRIT_UNDER_TEST)")
-@pytest.mark.xfail(strict=True, reason="finding 241: no seal_refused doctor check until 0.4.7 "
-                   "item 1 lands (Amis); strict, so the marker comes off when it does")
 def test_f241_refusal_break_verifies_as_seal_refused_on_the_build_under_test(tmp_path):
+    """0.4.7 item 1: the build under test reports the refusal break as
+    seal_refused. A 0.4.6 build fails here on purpose (it has no such check);
+    the needs_brew tests above cover 0.4.6's left_out."""
     repo = small_repo(tmp_path)
     breaks.prepare(repo, str(UNDER_TEST))
     out = tmp_path / "out"

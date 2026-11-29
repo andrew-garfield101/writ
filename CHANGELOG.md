@@ -5,6 +5,13 @@ All notable changes to writ will be documented in this file.
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 This project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.4.7 (unreleased)
+
+### Fixed
+
+- After writ refused to seal a file because the edit drops lines another agent sealed (or lines the writer's own spec sealed earlier while another agent worked on the file), `writ doctor` said nothing about the refusal. It reported the file as `left_out`, told any agent to run the fix, and the fix was the same seal writ refuses, so every doctor run printed it again. When the owner of the lines still held its claim, doctor said "fast checks clean" instead. Doctor now reports a `seal_refused` finding (yellow) for each file whose newest refusal has no seal of that file after it: it names the writer, the lines the file on disk drops, whose they are and from which seal, and says that finish commits the sealed version and leaves the removal out. The fix is the refusal's own line, `writ seal --paths <path> --auto --allow-removals <path>`, for the writer or a person, not for any agent, because it records the removal on purpose; the message names the other way out, merging the lines back and sealing again. Doctor reads the refusal from `.writ/hooks.log` and `.writ/security/events.jsonl` and writes nothing. No `left_out` or `unsealed_at_risk` finding is reported for that file while the refusal stands, and doctor's next action is that fix rather than `writ finish`. Any later seal of the file, by anyone, clears the finding. (findings 241, 248)
+- The doctor info line "writ watch is not running while N identities hold live claims here" no longer counts a writer whose only seal was refused. (finding 247)
+
 ## [0.4.6] — 2026-11-27
 
 ### Added

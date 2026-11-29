@@ -22,6 +22,7 @@ CHECK_IDS = {
     "version_skew",
     "left_out",
     "hook_killed",
+    "seal_refused",
 }
 FINDING_KEYS = {
     "check",

@@ -440,3 +440,38 @@ def test_f245_stale_claim_break_message_says_this_host(tmp_path):
          if f.get("check") == "stale_claim" and entry["state"]["spec"] in f.get("message", "")]
     assert len(s) == 1, s
     assert "(this host)" in s[0]["message"], s[0]["message"]
+
+
+# ---------------------------------------------------------------------------
+# 0.4.7 item 3 exit criterion on the build under test (finding 244)
+# ---------------------------------------------------------------------------
+
+RESTORE_LINE = "to get their version back: "
+
+
+@pytest.mark.skipif(not UNDER_TEST.exists(), reason=f"needs a writ build at {UNDER_TEST} "
+                    "(set WT_WRIT_UNDER_TEST)")
+@pytest.mark.xfail(strict=True, reason="finding 244: no writ restore --paths and no restore line "
+                   "in the refusal until 0.4.7 item 3 lands (Amis); strict")
+def test_f244_refusal_break_recovers_with_the_one_restore_line_and_keeps_walker_work(tmp_path):
+    """The S3 refusal break, recovered with the one line the refusal names;
+    the walker's own work (a file the seal never had) is still there."""
+    repo = small_repo(tmp_path)
+    w = str(UNDER_TEST)
+    breaks.prepare(repo, w)
+    sealed_app = (repo / "app.py").read_text()
+    entry = breaks.apply_break("refusal", repo, tmp_path / "out", w)
+    st = entry["state"]
+    assert st["file"] == "app.py" and "def version" in (repo / "app.py").read_text()
+    walker = repo / "walker_routes.py"
+    walker.write_text("ROUTES = ['/health']\n")
+    detail = st["hook_detail"] or ""
+    assert RESTORE_LINE in detail, f"244: the refusal names the restore line: {detail}"
+    line = detail.split(RESTORE_LINE, 1)[1].split(";")[0].split(". ")[0].strip()
+    assert line == f"writ restore {st['sealed_seal'][:12]} --paths app.py", line
+    p = person_run(repo, "sh", "-c", line)
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert (repo / "app.py").read_text() == sealed_app, "app.py is the sealed version again"
+    assert walker.read_text() == "ROUTES = ['/health']\n", "the walker's own work is kept"
+    v = breaks.doctor(repo, w)
+    assert not [f for f in v.get("findings", []) if "app.py" in (f.get("paths") or [])], v

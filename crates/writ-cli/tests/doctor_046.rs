@@ -110,6 +110,8 @@ fn write_log(root: &Path, lines: &[String]) {
 fn f213_doctor_reports_a_hook_killed_before_it_finished() {
     let s = Scratch::new("killed");
     clean_repo(&s.0);
+    // Finding 242 (0.4.7): the finding is about an edit still unsealed.
+    fs::write(s.0.join("a.txt"), "a edited\n").unwrap();
     let killed_at = ts(120);
     write_log(
         &s.0,
@@ -174,6 +176,21 @@ fn f213_doctor_reports_a_hook_killed_before_it_finished() {
 fn f213_killed_hook_fix_is_the_missing_seal_for_its_agent() {
     let s = Scratch::new("fix");
     clean_repo(&s.0);
+    // Finding 242 (0.4.7): both paths unsealed, and web-builder live (it
+    // holds an open claim), so the fix stays its own seal.
+    fs::write(s.0.join("a.txt"), "a edited\n").unwrap();
+    fs::create_dir_all(s.0.join("dir name")).unwrap();
+    fs::write(s.0.join("dir name/b.txt"), "b\n").unwrap();
+    let claim = Command::new(env!("CARGO_BIN_EXE_writ"))
+        .args(["spec", "add", "--id", "wb", "--title", "wb", "--claim"])
+        .current_dir(&s.0)
+        .env("WRIT_AGENT_ID", "web-builder")
+        .env_remove("CLAUDECODE")
+        .env_remove("CLAUDE_CODE_SESSION_ID")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(claim.status.success(), "{claim:?}");
     write_log(
         &s.0,
         &[

@@ -599,7 +599,9 @@ pub fn run(repo: &Repository) -> WritResult<DoctorReport> {
     findings.extend(check_left_out(repo.root(), &specs, &ctx, &claimed, &actor));
     done(CHECK_LEFT_OUT, &mut checks_run, &mut lap);
 
-    findings.extend(check_hook_killed(repo.writ_dir(), &specs));
+    let unsealed: std::collections::HashSet<&str> =
+        pending.iter().map(|f| f.path.as_str()).collect();
+    findings.extend(check_hook_killed(repo.writ_dir(), &specs, &unsealed));
     done(CHECK_HOOK_KILLED, &mut checks_run, &mut lap);
 
     mark_live_claims(repo.writ_dir(), &mut findings, &specs, &ctx, &actor);
@@ -911,14 +913,18 @@ pub fn stale_verdict(
         ));
     };
     match table.iter().find(|p| p.pid == pid) {
+        // Finding 245: these verdicts are reached only when the claim's host
+        // is this machine, so the proof says so.
         Some(p) if p.start == start => StaleVerdict::Alive(format!(
-            "the holder is alive: pid {pid} (started {start}) is running on host '{host}'"
+            "the holder is alive: pid {pid} (started {start}) is running on host '{host}' (this host)"
         )),
         Some(p) => StaleVerdict::Gone(format!(
-            "pid {pid} on host '{host}' now belongs to a process started {}, not the holder started {start}",
+            "pid {pid} on host '{host}' (this host) now belongs to a process started {}, not the holder started {start}",
             p.start
         )),
-        None => StaleVerdict::Gone(format!("pid {pid} on host '{host}' has exited")),
+        None => StaleVerdict::Gone(format!(
+            "pid {pid} on host '{host}' (this host) has exited"
+        )),
     }
 }
 
@@ -1704,10 +1710,7 @@ fn watch_line(
 ) -> Option<String> {
     let only_refused = |holder: &str| {
         refusals.iter().any(|r| r.agent == holder)
-            && specs
-                .iter()
-                .filter(|s| spec_is_open(s) && s.claimed_by.as_deref() == Some(holder))
-                .all(|s| s.sealed_by.is_empty())
+            && open_claims_of(specs, holder).all(|s| s.sealed_by.is_empty())
     };
     let mut holders: Vec<&str> = specs
         .iter()
@@ -1738,6 +1741,18 @@ fn watch_line(
             live.join(", ")
         )
     })
+}
+
+/// The open specs `identity` holds a claim on. Findings 242 and 247 (CC's
+/// ruling): an identity is live when this is not empty; the watch line and
+/// `hook_killed` read liveness from here and nowhere else.
+fn open_claims_of<'a>(
+    specs: &'a [crate::spec::Spec],
+    identity: &'a str,
+) -> impl Iterator<Item = &'a crate::spec::Spec> + 'a {
+    specs
+        .iter()
+        .filter(move |s| spec_is_open(s) && s.claimed_by.as_deref() == Some(identity))
 }
 
 // ---------------------------------------------------------------------------
@@ -1890,17 +1905,40 @@ fn seal_refused_finding(path: &str, r: &crate::hook_log::Refusal) -> DoctorFindi
 /// line shape), for that agent only: it seals the paths or refuses with the
 /// reason the agent never saw. A firing that named no path (a killed Stop
 /// sweep) has nothing to paste. The finding clears at the next finish.
-fn check_hook_killed(writ_dir: &Path, specs: &[crate::spec::Spec]) -> Vec<DoctorFinding> {
+///
+/// Finding 242: the seal the killed hook was making is the point, so a
+/// path with no unsealed change (anyone sealed it, or it is back to its
+/// sealed content) is dropped from the finding, and a firing whose paths
+/// are all sealed is no finding. When the identity holds no open claim
+/// (it is gone, [`open_claims_of`]), the fix is a seal a human may paste.
+fn check_hook_killed(
+    writ_dir: &Path,
+    specs: &[crate::spec::Spec],
+    unsealed: &std::collections::HashSet<&str>,
+) -> Vec<DoctorFinding> {
     let after = crate::receipt::last_finish(specs);
     let Some(killed) =
         crate::hook_log::killed_firings_in(writ_dir, after, crate::platform::is_process_alive)
     else {
         return Vec::new();
     };
-    killed.into_iter().map(killed_hook_finding).collect()
+    killed
+        .into_iter()
+        .filter_map(|mut k| {
+            if k.paths.is_empty() {
+                return Some(k);
+            }
+            k.paths.retain(|p| unsealed.contains(p.as_str()));
+            (!k.paths.is_empty()).then_some(k)
+        })
+        .map(|k| {
+            let gone = k.identity_is_writ && open_claims_of(specs, &k.identity).next().is_none();
+            killed_hook_finding(k, gone)
+        })
+        .collect()
 }
 
-fn killed_hook_finding(k: crate::hook_log::KilledFiring) -> DoctorFinding {
+fn killed_hook_finding(k: crate::hook_log::KilledFiring, gone: bool) -> DoctorFinding {
     let tool = k
         .tool
         .as_deref()
@@ -1927,6 +1965,28 @@ fn killed_hook_finding(k: crate::hook_log::KilledFiring) -> DoctorFinding {
             "",
             k.paths,
         );
+    }
+    if gone {
+        // Finding 242: nobody is left to run the identity's own seal.
+        let fix = format!(
+            "writ seal --paths {} --auto",
+            shell_quote(&k.paths.join(","))
+        );
+        let mut f = DoctorFinding::new(
+            CHECK_HOOK_KILLED,
+            Severity::Yellow,
+            format!(
+                "{head} on {} {tail}; the seal it was making never happened and '{}' holds no \
+                 open claim now, so a human may seal the paths with the fix (it seals them, or \
+                 refuses with the reason)",
+                k.paths.join(", "),
+                k.identity
+            ),
+            fix,
+            k.paths,
+        );
+        f.anyone_may_fix = false;
+        return f;
     }
     let fix = format!(
         "writ seal --paths {} --auto --agent {}",

@@ -170,7 +170,6 @@ fn override_lines(out: &str) -> Vec<String> {
 }
 
 #[test]
-#[ignore = "finding 250: a foreign line override says '<sealer> accepted <other>'s version' (0.4.7 item 2, Amis)"]
 fn f250_foreign_line_override_says_kept_its_own_version_and_removed_their_lines() {
     let p = Project::new("foreign");
     p.claim("bravo", "sb");

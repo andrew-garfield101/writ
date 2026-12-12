@@ -1370,6 +1370,7 @@ impl Repository {
                         added_by,
                         accepted_from: Some(vec![by]),
                         by_hook: false,
+                        kind: crate::seal::OverrideKind::ForeignLines,
                     });
                 } else {
                     let n = loss.line_count();
@@ -1420,6 +1421,7 @@ impl Repository {
                     accepted_from: Some(accepted_from),
                     accepted_lines,
                     by_hook: self.override_by_hook,
+                    kind: crate::seal::OverrideKind::OwnLines,
                 });
             }
         }
@@ -38730,6 +38732,7 @@ mod own_line_override_tests {
             accepted_from: Some(vec!["b".to_string()]),
             accepted_lines: vec!["line 2 A".to_string()],
             by_hook: false,
+            kind: crate::seal::OverrideKind::OwnLines,
         };
         assert_eq!(s.override_context, vec![expect.clone()]);
         assert_eq!(expect.resolution(), "accepted_after_told");

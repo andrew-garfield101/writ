@@ -3142,8 +3142,11 @@ fn r181_hand_seal_removing_another_specs_lines_is_refused_with_one_line_and_two_
         text(&fin)
     );
     let r = receipt_text(&p, &since);
+    // Finding 250: the foreign line kind says what happened.
     assert!(
-        r.contains(&format!("accepted {MB}'s version")) && r.contains("after being told"),
+        r.contains(&format!(
+            "{MA} kept its own version of shared.txt and removed 1 line(s) sealed by {MB}"
+        )) && r.contains("after being told"),
         "receipt: {r}"
     );
 }

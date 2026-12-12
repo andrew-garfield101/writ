@@ -407,8 +407,6 @@ def person_run(repo: Path, *args: str) -> subprocess.CompletedProcess:
 
 @pytest.mark.skipif(not UNDER_TEST.exists(), reason=f"needs a writ build at {UNDER_TEST} "
                     "(set WT_WRIT_UNDER_TEST)")
-@pytest.mark.xfail(strict=True, reason="finding 242: hook_killed outlives the seal of its path "
-                   "until 0.4.7 item 2 lands (Amis); strict, so the marker comes off when it does")
 def test_f242_killed_hook_break_clears_when_models_is_sealed_under_a_fresh_spec(tmp_path):
     repo = small_repo(tmp_path)
     breaks.prepare(repo, str(UNDER_TEST))
@@ -429,8 +427,6 @@ def test_f242_killed_hook_break_clears_when_models_is_sealed_under_a_fresh_spec(
 
 @pytest.mark.skipif(not UNDER_TEST.exists(), reason=f"needs a writ build at {UNDER_TEST} "
                     "(set WT_WRIT_UNDER_TEST)")
-@pytest.mark.xfail(strict=True, reason="finding 245: the stale claim message does not say "
-                   "(this host) until 0.4.7 item 2 lands (Amis); strict")
 def test_f245_stale_claim_break_message_says_this_host(tmp_path):
     repo = small_repo(tmp_path)
     breaks.prepare(repo, str(UNDER_TEST))

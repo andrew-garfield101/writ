@@ -254,7 +254,6 @@ fn killed(tag: &str, owner: Owner) -> Project {
 // ── 242 (i): a seal of the path by anyone clears it ────────────────────
 
 #[test]
-#[ignore = "finding 242: hook_killed outlives the seal of its path (0.4.7 item 2, Amis)"]
 fn f242_hook_killed_clears_once_anyone_seals_the_path_under_a_fresh_spec() {
     // The S3 decision rule: the owner is gone; a person (carol here, as the
     // walker's follow up spec) seals the path; doctor exits 0.
@@ -279,7 +278,6 @@ fn f242_hook_killed_clears_once_anyone_seals_the_path_under_a_fresh_spec() {
 // ── 242 (ii): the identity is gone; a human may seal it ────────────────
 
 #[test]
-#[ignore = "finding 242: hook_killed fix names only the gone identity (0.4.7 item 2, Amis)"]
 fn f242_identity_gone_path_unsealed_says_a_human_may_seal_with_a_pasteable_fix() {
     let p = killed("ii", Owner::Gone);
     let (v, _) = p.doctor();
@@ -381,7 +379,6 @@ fn ghost_claim(p: &Project, spec: &str) {
 }
 
 #[test]
-#[ignore = "finding 245: stale claim message does not say the host is this one (0.4.7 item 2, Amis)"]
 fn f245_stale_claim_on_this_host_says_this_host() {
     let p = Project::new("245");
     ghost_claim(&p, "tidy-readme");

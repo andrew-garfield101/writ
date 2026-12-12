@@ -186,6 +186,32 @@ pub struct OverrideContext {
     /// edit (finding 144); nobody was told, so the line never says so.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub by_hook: bool,
+    /// Finding 250: which check the override answered. Records written
+    /// before 0.4.7 carry none and read as [`OverrideKind::OwnLines`], as
+    /// they were described then.
+    #[serde(default, skip_serializing_if = "OverrideKind::is_own_lines")]
+    pub kind: OverrideKind,
+}
+
+/// Finding 250: the two overrides `--allow-removals` records, which say
+/// opposite things about whose version is on disk.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OverrideKind {
+    /// The sealer's own spec's lines are gone (finding 102); when another
+    /// agent's sealed content replaced them, the sealer accepted that
+    /// agent's version.
+    #[default]
+    OwnLines,
+    /// The sealer's version drops lines another open spec sealed (ruling
+    /// 181): the sealer kept its own version and removed theirs.
+    ForeignLines,
+}
+
+impl OverrideKind {
+    pub fn is_own_lines(&self) -> bool {
+        *self == OverrideKind::OwnLines
+    }
 }
 
 impl OverrideContext {
@@ -204,6 +230,13 @@ impl OverrideContext {
                 "{agent} rewrote {} own line(s) of {} in its own edit, recorded by writ's auto seal (seal {id12})",
                 self.lines.len(),
                 self.path
+            );
+        }
+        if self.kind == OverrideKind::ForeignLines {
+            return format!(
+                "{agent} kept its own version of {} and removed {} line(s) sealed by {from} after being told (seal {id12})",
+                self.path,
+                self.lines.len()
             );
         }
         match self.resolution() {
@@ -383,5 +416,46 @@ impl Seal {
     /// Returns `true` if this seal is both secured and signed.
     pub fn is_signed(&self) -> bool {
         self.is_secured() && self.signature.is_some()
+    }
+}
+
+#[cfg(test)]
+mod override_kind_tests {
+    use super::*;
+
+    fn foreign() -> OverrideContext {
+        OverrideContext {
+            path: "app.py".into(),
+            other_agents: vec!["bravo".into()],
+            lines: vec!["l1".into(), "l2".into()],
+            accepted_from: Some(vec!["bravo".into()]),
+            accepted_lines: vec!["l1".into(), "l2".into()],
+            kind: OverrideKind::ForeignLines,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn f250_foreign_kind_says_kept_its_own_version_and_removed_their_lines() {
+        assert_eq!(
+            foreign().describe("human", "0123456789abcdef"),
+            "human kept its own version of app.py and removed 2 line(s) sealed by bravo after being told (seal 0123456789ab)"
+        );
+    }
+
+    #[test]
+    fn f250_a_record_without_kind_reads_as_before() {
+        let mut v = serde_json::to_value(foreign()).unwrap();
+        assert_eq!(v["kind"], "foreign_lines");
+        v.as_object_mut().unwrap().remove("kind");
+        let old: OverrideContext = serde_json::from_value(v).unwrap();
+        assert_eq!(old.kind, OverrideKind::OwnLines);
+        assert_eq!(
+            old.describe("human", "0123456789abcdef"),
+            "human accepted bravo's version of app.py after being told (seal 0123456789ab)"
+        );
+        // The own kind is not written, so records stay as they were.
+        let own = OverrideContext::default();
+        assert!(serde_json::to_value(own).unwrap().get("kind").is_none());
     }
 }

@@ -1662,8 +1662,14 @@ pub mod session_end {
             .as_deref()
             .map(|x| format!(", reason '{x}'"))
             .unwrap_or_default();
+        // Finding 245: say when the recorded host is this machine.
+        let here = if crate::agent::session::host_name().as_deref() == Some(r.host.as_str()) {
+            " (this host)"
+        } else {
+            ""
+        };
         format!(
-            "Claude Code ended the holder's session on host '{}' (pid {}, started {}) at {}{reason}, recorded by its SessionEnd hook",
+            "Claude Code ended the holder's session on host '{}'{here} (pid {}, started {}) at {}{reason}, recorded by its SessionEnd hook",
             r.host, r.pid, r.pid_start, r.ended_at
         )
     }

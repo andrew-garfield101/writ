@@ -198,12 +198,6 @@ EXPECTED_IGNORED = {
     # Sprint 8 (0.4.5), assertions before the code (Bri, harness-0-4-5); remove each as it lands.
     # Sprint 11 (0.4.7) item 15, finding 249 (finish_249.rs, Bri); remove when item 15 lands.
     "f249_finish_commits_the_done_specs_sealed_content_and_says_so_in_one_line",  # 249
-    # Sprint 11 (0.4.7) item 3, finding 244 (restore_244.rs, Bri, assert-244); remove when item 3 lands.
-    "f244_restore_paths_restores_only_the_named_path_from_the_seal",  # 244
-    "f244_hook_refusal_names_the_one_file_restore_and_it_works_pasted",  # 244
-    "f244_restore_paths_takes_several_paths_and_leaves_the_rest",  # 244
-    # Sprint 11 (0.4.7) finding 251, hook_killed suppresses left_out (doctor_047_killed.rs, Bri, assert-251); remove when 251 lands.
-    "f251_a_path_named_by_hook_killed_has_no_left_out_finding",  # 251
 }
 # Gate checks waiting on an implementation: reported, not failed, and a
 # problem once they pass (remove the entry then), like EXPECTED_IGNORED.

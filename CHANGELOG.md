@@ -14,6 +14,15 @@ This project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A `hook_killed` finding stayed after its file was sealed, and its fix named only the identity whose hook was killed, even when that identity had finished and was gone. The finding now covers only the files the killed hook named that still have an unsealed change, so a seal of the file by anyone clears it. When the identity holds no open claim, the finding says a human may seal the files and its fix is `writ seal --paths <paths> --auto`, which a person can paste. (finding 242)
 - The stale claim message says "(this host)" after the host name when the claim was taken on this machine, so a reader knows writ checked the process itself. (finding 245)
 - The override line for a seal made with `--allow-removals` after writ refused it for dropping another agent's sealed lines said "<agent> accepted <other>'s version of <file>", the opposite of what happened. It now says "<agent> kept its own version of <file> and removed N line(s) sealed by <other> after being told (seal ...)", in the seal output and the receipt. A seal that removes the sealer's own earlier lines in favour of another agent's version still says "accepted <other>'s version". Seals recorded before 0.4.7 read as they did. (finding 250)
+- After a hook was killed, a file it named could be reported twice by `writ doctor`, as `hook_killed` and as `left_out`, and the `left_out` fix was offered to any agent. While a `hook_killed` finding stands, it is the only finding for its files. (finding 251)
+
+### Added
+
+- `writ restore <seal> --paths <file>...` writes only the named files from that seal and leaves the index, HEAD and every other file as they are, so one file can be taken back without losing other work. A file the seal does not hold refuses the whole command, and nothing is written. An empty list is an error that says to name the files or leave the list out to restore the whole seal. Python `Repository.restore(seal_id, paths=[...])` and the MCP `writ_restore` tool take the same list. When writ refuses a seal because the edit drops lines another agent sealed, the refusal now names this line: "to get their version back: writ restore <seal> --paths <file>". (finding 244)
+
+### Changed
+
+- `writ restore --paths` asks for confirmation only when stdin is a terminal; otherwise it runs, because the command names every file it writes. A plain `writ restore` still asks unless `--force` is given. (finding 244)
 
 ## [0.4.6] — 2026-11-27
 

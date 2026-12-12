@@ -516,6 +516,12 @@ enum Commands {
         #[arg(long)]
         force: bool,
 
+        /// Restore only these files from the seal (comma separated or
+        /// several values); the index, HEAD and every other file are left
+        /// as they are. Prompts only when stdin is a terminal.
+        #[arg(long, num_args = 1.., value_delimiter = ',')]
+        paths: Option<Vec<String>>,
+
         /// Output format: "human" (default from settings) or "json".
         #[arg(long)]
         format: Option<String>,
@@ -1749,11 +1755,12 @@ fn main() {
         Commands::Restore {
             seal_id,
             force,
+            paths,
             format,
         } => {
             let _own = writ_core::own_writes::begin("restore");
             let format = resolve_format(format.as_deref(), &cwd, "human");
-            cmd_restore(&cwd, &seal_id, force, &format)
+            cmd_restore(&cwd, &seal_id, force, paths.as_deref(), &format)
         }
         Commands::Converge {
             left_spec,
@@ -6414,14 +6421,33 @@ fn cmd_restore(
     cwd: &Path,
     seal_id: &str,
     force: bool,
+    paths: Option<&[String]>,
     format: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let repo = Repository::open_from_dir(cwd)?;
 
-    if !force {
+    // Finding 244: a restore of named files asks only at a terminal; the
+    // command names every file it writes, so a pasted line just runs.
+    let ask = !force && (paths.is_none() || std::io::stdin().is_terminal());
+    if ask {
         let short = &seal_id[..std::cmp::min(12, seal_id.len())];
-        eprintln!("warning: this will overwrite your working directory to match seal {short}");
-        eprintln!("  any unsealed changes will be lost");
+        match paths {
+            Some(p) => {
+                eprintln!(
+                    "warning: this will overwrite {} with its version in seal {short}",
+                    p.join(", ")
+                );
+                eprintln!(
+                    "  unsealed changes to those files will be lost; other files are not touched"
+                );
+            }
+            None => {
+                eprintln!(
+                    "warning: this will overwrite your working directory to match seal {short}"
+                );
+                eprintln!("  any unsealed changes will be lost");
+            }
+        }
         eprint!("continue? [y/N] ");
 
         let mut input = String::new();
@@ -6432,10 +6458,27 @@ fn cmd_restore(
         }
     }
 
-    let result = repo.restore(seal_id)?;
+    let result = match paths {
+        Some(p) => repo.restore_paths(seal_id, p)?,
+        None => repo.restore(seal_id)?,
+    };
 
     match format {
         "json" => println!("{}", serde_json::to_string_pretty(&result)?),
+        _ if paths.is_some() => {
+            let n = result.created.len() + result.modified.len();
+            println!(
+                "restored {n} of {} file(s) from seal {}; nothing else changed",
+                result.total_files,
+                &result.seal_id[..12]
+            );
+            for f in &result.created {
+                println!("    + {f}");
+            }
+            for f in &result.modified {
+                println!("    ~ {f}");
+            }
+        }
         _ => {
             println!("restored to seal {}", &result.seal_id[..12]);
             if !result.created.is_empty() {

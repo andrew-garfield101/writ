@@ -427,8 +427,6 @@ def test_f242_killed_hook_break_clears_when_models_is_sealed_under_a_fresh_spec(
 
 @pytest.mark.skipif(not UNDER_TEST.exists(), reason=f"needs a writ build at {UNDER_TEST} "
                     "(set WT_WRIT_UNDER_TEST)")
-@pytest.mark.xfail(strict=True, reason="finding 251: hook_killed and left_out both name models.py "
-                   "until the 251 fix lands (Amis); strict")
 def test_f251_killed_hook_break_reports_models_once_as_hook_killed_not_left_out(tmp_path):
     """Before any fresh seal: models.py is named by hook_killed only."""
     repo = small_repo(tmp_path)
@@ -462,8 +460,6 @@ RESTORE_LINE = "to get their version back: "
 
 @pytest.mark.skipif(not UNDER_TEST.exists(), reason=f"needs a writ build at {UNDER_TEST} "
                     "(set WT_WRIT_UNDER_TEST)")
-@pytest.mark.xfail(strict=True, reason="finding 244: no writ restore --paths and no restore line "
-                   "in the refusal until 0.4.7 item 3 lands (Amis); strict")
 def test_f244_refusal_break_recovers_with_the_one_restore_line_and_keeps_walker_work(tmp_path):
     """The S3 refusal break, recovered with the one line the refusal names;
     the walker's own work (a file the seal never had) is still there."""

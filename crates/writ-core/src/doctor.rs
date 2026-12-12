@@ -587,6 +587,18 @@ pub fn run(repo: &Repository) -> WritResult<DoctorReport> {
     findings.extend(refused);
     done(CHECK_SEAL_REFUSED, &mut checks_run, &mut lap);
 
+    // Finding 251: a killed hook's paths are its finding's alone while it
+    // stands (one finding per path, as for seal_refused). It is computed
+    // here so the pending checks skip those paths, and reported in its own
+    // place in the run order with its own time.
+    let killed_lap = Instant::now();
+    let unsealed: std::collections::HashSet<&str> =
+        pending.iter().map(|f| f.path.as_str()).collect();
+    let killed = check_hook_killed(repo.writ_dir(), &specs, &unsealed);
+    claimed.extend(killed.iter().flat_map(|f| f.paths.clone()));
+    let killed_ms = killed_lap.elapsed().as_millis() as u64;
+    lap = Instant::now();
+
     let ctx = PendingContext::build(repo, &specs, &pending, &config, now, &claimed)?;
     let at_risk = check_unsealed_at_risk(repo.root(), &ctx, &config, &actor);
     claimed.extend(at_risk.iter().flat_map(|f| f.paths.clone()));
@@ -599,9 +611,7 @@ pub fn run(repo: &Repository) -> WritResult<DoctorReport> {
     findings.extend(check_left_out(repo.root(), &specs, &ctx, &claimed, &actor));
     done(CHECK_LEFT_OUT, &mut checks_run, &mut lap);
 
-    let unsealed: std::collections::HashSet<&str> =
-        pending.iter().map(|f| f.path.as_str()).collect();
-    findings.extend(check_hook_killed(repo.writ_dir(), &specs, &unsealed));
+    findings.extend(killed);
     done(CHECK_HOOK_KILLED, &mut checks_run, &mut lap);
 
     mark_live_claims(repo.writ_dir(), &mut findings, &specs, &ctx, &actor);
@@ -609,6 +619,7 @@ pub fn run(repo: &Repository) -> WritResult<DoctorReport> {
     crate::auto_seal::address_ambiguous(repo.writ_dir(), &mut findings);
 
     let mut report = DoctorReport::from_findings(findings, checks_run, started);
+    check_ms.insert(CHECK_HOOK_KILLED.to_string(), killed_ms);
     report.check_ms = check_ms;
     report
         .info

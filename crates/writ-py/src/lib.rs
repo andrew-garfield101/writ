@@ -697,8 +697,17 @@ impl PyRepository {
     }
 
     /// Restore working directory to a specific seal's state.
-    fn restore(&self, py: Python, seal_id: &str) -> PyResult<PyObject> {
-        let result = self.inner.restore(seal_id).map_err(writ_err)?;
+    ///
+    /// With `paths` (finding 244), only those files are written from the
+    /// seal; the index, HEAD and every other file are left as they are. A
+    /// path the seal does not hold raises and nothing is written.
+    #[pyo3(signature = (seal_id, paths=None))]
+    fn restore(&self, py: Python, seal_id: &str, paths: Option<Vec<String>>) -> PyResult<PyObject> {
+        let result = match paths {
+            Some(p) => self.inner.restore_paths(seal_id, &p),
+            None => self.inner.restore(seal_id),
+        }
+        .map_err(writ_err)?;
         to_pydict(py, &result)
     }
 

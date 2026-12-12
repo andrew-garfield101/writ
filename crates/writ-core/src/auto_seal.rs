@@ -2980,7 +2980,12 @@ mod tests {
             fix,
             "writ seal --paths shared.txt --auto --allow-removals shared.txt"
         );
-        assert!(!msg.contains("--force") && !msg.contains("restore"));
+        // Finding 244: the only restore it names is the one file's.
+        assert!(!msg.contains("--force") && !fix.contains("restore"));
+        assert!(
+            msg.contains("to get their version back: writ restore 0123456789ab --paths shared.txt"),
+            "{msg}"
+        );
     }
 
     #[test]

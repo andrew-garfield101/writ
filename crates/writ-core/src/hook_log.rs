@@ -421,7 +421,7 @@ mod tests {
         assert_eq!(killed_firings(&log, None, |_| false).unwrap().len(), 1);
     }
 
-    const FOREIGN: &str = "writ did not seal app.py: it drops 12 line(s) of app.py that agent bravo sealed (spec sb, seal b48ad1c7a0e9). Merge their lines back and seal again, or keep your version and record the removal on purpose; fix: writ seal --paths app.py --auto --allow-removals app.py";
+    const FOREIGN: &str = "writ did not seal app.py: it drops 12 line(s) of app.py that agent bravo sealed (spec sb, seal b48ad1c7a0e9). Merge their lines back and seal again, or keep your version and record the removal on purpose; to get their version back: writ restore b48ad1c7a0e9 --paths app.py; fix: writ seal --paths app.py --auto --allow-removals app.py";
 
     fn hook_refused(agent: &str, ts: &str, detail: &str) -> String {
         json_line(

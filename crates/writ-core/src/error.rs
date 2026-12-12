@@ -69,6 +69,12 @@ pub enum WritError {
     },
     /// A seal with this ID was not found.
     SealNotFound(String),
+    /// Finding 244: `writ restore <seal> --paths` named a path the seal's
+    /// tree does not hold. Nothing was restored.
+    PathNotInSeal { seal_id: String, path: String },
+    /// Finding 244 (CC ruling): a restore of named files named none. Never a
+    /// silent restore of nothing, never a restore of the whole seal.
+    RestorePathsEmpty,
     /// A spec with this ID was not found.
     SpecNotFound(String),
     /// A spec with this ID already exists.
@@ -142,6 +148,10 @@ pub enum WritError {
     Other(String),
 }
 
+/// Finding 244: the one message for an empty paths list, on every surface.
+pub const RESTORE_PATHS_EMPTY: &str =
+    "paths is empty: name the files to restore, or leave paths out to restore the whole seal";
+
 /// Lost lines shown per path in a refusal before "and N more".
 const LOST_LINES_SHOWN: usize = 5;
 
@@ -168,9 +178,32 @@ impl WritError {
         let mut paths: Vec<&str> = losses.iter().map(|l| l.3.as_str()).collect();
         paths.dedup();
         let p = paths.join(",");
+        // Finding 244: the one-file recovery, per seal, before "fix:" (the
+        // fix stays the last thing on the line; readers take it from there).
+        let mut by_seal: Vec<(&str, Vec<&str>)> = Vec::new();
+        for (_, _, seal, path, _) in losses {
+            let Some(seal) = seal.as_deref() else {
+                continue;
+            };
+            let seal = &seal[..seal.len().min(12)];
+            match by_seal.iter_mut().find(|(s, _)| *s == seal) {
+                Some((_, ps)) if !ps.contains(&path.as_str()) => ps.push(path),
+                Some(_) => {}
+                None => by_seal.push((seal, vec![path.as_str()])),
+            }
+        }
+        let restore: String = by_seal
+            .iter()
+            .map(|(seal, ps)| {
+                format!(
+                    "; to get their version back: writ restore {seal} --paths {}",
+                    ps.join(",")
+                )
+            })
+            .collect();
         Some(format!(
             "writ did not seal {p}: it drops {}. Merge their lines back and seal again, \
-             or keep your version and record the removal on purpose; \
+             or keep your version and record the removal on purpose{restore}; \
              fix: writ seal --paths {p} --auto --allow-removals {p}",
             what.join(" and ")
         ))
@@ -274,6 +307,13 @@ impl fmt::Display for WritError {
                     "no changes to seal — working directory matches last seal"
                 )
             }
+            WritError::PathNotInSeal { seal_id, path } => write!(
+                f,
+                "seal {} has no file '{path}'; nothing was restored (`writ show {}` lists the files it changed)",
+                &seal_id[..seal_id.len().min(12)],
+                &seal_id[..seal_id.len().min(12)]
+            ),
+            WritError::RestorePathsEmpty => f.write_str(RESTORE_PATHS_EMPTY),
             WritError::SealNotFound(id) => write!(
                 f,
                 "seal not found: '{id}' — run `writ log` to see available seals"
@@ -454,3 +494,65 @@ impl From<git2::Error> for WritError {
 
 /// Convenience alias for Results in writ.
 pub type WritResult<T> = Result<T, WritError>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn f244_foreign_refusal_names_the_one_file_restore_before_the_fix() {
+        let err = WritError::ForeignLinesRemoved {
+            losses: vec![
+                (
+                    "sb".into(),
+                    "bravo".into(),
+                    Some("b48ad1c7a0e9ffff".into()),
+                    "app.py".into(),
+                    3,
+                ),
+                (
+                    "sb".into(),
+                    "bravo".into(),
+                    Some("b48ad1c7a0e9ffff".into()),
+                    "lib.py".into(),
+                    1,
+                ),
+                ("sc".into(), "carol".into(), None, "x.py".into(), 2),
+            ],
+        };
+        let msg = err.foreign_lines_message().unwrap();
+        let restore = "to get their version back: writ restore b48ad1c7a0e9 --paths app.py,lib.py";
+        assert!(msg.contains(restore), "{msg}");
+        // The fix stays last: readers take everything after "fix: ".
+        assert!(
+            msg.find(restore).unwrap() < msg.rfind("fix: ").unwrap(),
+            "{msg}"
+        );
+        assert!(
+            msg.ends_with("--allow-removals app.py,lib.py,x.py"),
+            "{msg}"
+        );
+        // A loss with no recorded seal gets no restore line.
+        assert_eq!(msg.matches("writ restore").count(), 1, "{msg}");
+    }
+
+    #[test]
+    fn f244_empty_paths_message_names_both_ways_out() {
+        assert_eq!(
+            WritError::RestorePathsEmpty.to_string(),
+            "paths is empty: name the files to restore, or leave paths out to restore the whole seal"
+        );
+    }
+
+    #[test]
+    fn f244_path_not_in_seal_names_seal_and_path() {
+        let e = WritError::PathNotInSeal {
+            seal_id: "0123456789abcdef".into(),
+            path: "gone.py".into(),
+        };
+        assert_eq!(
+            e.to_string(),
+            "seal 0123456789ab has no file 'gone.py'; nothing was restored (`writ show 0123456789ab` lists the files it changed)"
+        );
+    }
+}

@@ -177,6 +177,10 @@ pub struct SummaryParams {
 pub struct RestoreParams {
     /// The seal ID to restore to.
     pub seal_id: String,
+    /// Restore only these files from the seal (finding 244); the index,
+    /// HEAD and every other file are left as they are.
+    #[serde(default)]
+    pub paths: Option<Vec<String>>,
 }
 
 /// Parameters for writ_converge tool.
@@ -710,13 +714,24 @@ impl WritMcpServer {
     /// Restore to a previous seal.
     #[tool(
         name = "writ_restore",
-        description = "Restore working directory to a previous seal's state. Every seal is an immutable snapshot. Use writ_log to find the seal ID."
+        description = "Restore working directory to a previous seal's state. Every seal is an immutable snapshot. Use writ_log to find the seal ID. With paths, restore only those files from the seal and leave everything else as it is."
     )]
     async fn writ_restore(
         &self,
         Parameters(params): Parameters<RestoreParams>,
     ) -> Result<CallToolResult, McpError> {
-        self.run_writ(&["restore", &params.seal_id, "--force"])
+        // CC ruling (244): an empty list is an error on every surface, never
+        // a silent restore of nothing and never the whole seal.
+        match params.paths {
+            Some(paths) if paths.iter().all(|p| p.trim().is_empty()) => Ok(CallToolResult::error(
+                vec![Content::text(writ_core::error::RESTORE_PATHS_EMPTY)],
+            )),
+            Some(paths) => {
+                let joined = paths.join(",");
+                self.run_writ(&["restore", &params.seal_id, "--paths", &joined, "--force"])
+            }
+            None => self.run_writ(&["restore", &params.seal_id, "--force"]),
+        }
     }
 
     // ─── Convergence ─────────────────────────────────────────────
@@ -1764,11 +1779,42 @@ mod tests {
         let result = server
             .writ_restore(Parameters(RestoreParams {
                 seal_id: "seal-xyz".to_string(),
+                paths: None,
             }))
             .await
             .unwrap();
         let text = result_text(&result);
         assert_eq!(text, "restore seal-xyz --force");
+    }
+
+    #[tokio::test]
+    async fn f244_restore_paths_passes_the_named_files_through() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = echo_server(dir.path());
+        let result = server
+            .writ_restore(Parameters(RestoreParams {
+                seal_id: "seal-xyz".to_string(),
+                paths: Some(vec!["app.py".to_string(), "dir/b.py".to_string()]),
+            }))
+            .await
+            .unwrap();
+        assert_eq!(
+            result_text(&result),
+            "restore seal-xyz --paths app.py,dir/b.py --force"
+        );
+        // An empty list is an error naming both ways out; writ never runs.
+        let result = server
+            .writ_restore(Parameters(RestoreParams {
+                seal_id: "seal-xyz".to_string(),
+                paths: Some(Vec::new()),
+            }))
+            .await
+            .unwrap();
+        assert_eq!(result.is_error, Some(true));
+        assert_eq!(
+            result_text(&result),
+            "paths is empty: name the files to restore, or leave paths out to restore the whole seal"
+        );
     }
 
     // ─── Arg building: Convergence ──────────────────────────────

@@ -1090,10 +1090,19 @@ fn as_refused_auto_seal_is_handed_back_to_the_agent_in_one_line() {
     assert!(msg.contains("shared.txt"), "names the path: {msg}");
     assert!(msg.contains(BRAVO), "names the other agent: {msg}");
     assert!(msg.contains("fix:"), "carries a fix: {msg}");
+    let fix = msg.rsplit_once("fix: ").map(|(_, f)| f).unwrap_or_default();
     assert!(
-        !msg.contains("--force") && !msg.contains("restore"),
+        !msg.contains("--force") && !fix.contains("restore"),
         "the fix must not be --force or a destructive restore: {msg}"
     );
+    // Finding 244 (ruling): the refusal may name a one-file restore of the
+    // other agent's seal, never a whole-tree one.
+    if msg.contains("writ restore") {
+        assert!(
+            msg.contains("--paths shared.txt"),
+            "a restore it names is for the one file: {msg}"
+        );
+    }
     assert!(
         p.hooks_log().contains("shared.txt"),
         "refusal not in hooks.log"

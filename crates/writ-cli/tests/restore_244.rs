@@ -345,7 +345,6 @@ fn assert_walker_work_kept(p: &Project, what: &str) {
 }
 
 #[test]
-#[ignore = "finding 244: writ restore has no --paths (0.4.7 item 3, Amis)"]
 fn f244_restore_paths_restores_only_the_named_path_from_the_seal() {
     let (p, seal, _) = refused("only");
     let out = restore_paths(&p, &seal[..12], &[PATH]);
@@ -382,7 +381,6 @@ fn f244_restore_paths_restores_only_the_named_path_from_the_seal() {
 }
 
 #[test]
-#[ignore = "finding 244: the refusal does not name writ restore --paths (0.4.7 item 3, Amis)"]
 fn f244_hook_refusal_names_the_one_file_restore_and_it_works_pasted() {
     let (p, seal, told) = refused("told");
     let want = format!(
@@ -415,7 +413,6 @@ fn f244_hook_refusal_names_the_one_file_restore_and_it_works_pasted() {
 }
 
 #[test]
-#[ignore = "finding 244: writ restore has no --paths (0.4.7 item 3, Amis)"]
 fn f244_restore_paths_takes_several_paths_and_leaves_the_rest() {
     let (p, seal, _) = refused("several");
     let out = restore_paths(&p, &seal[..12], &[PATH, "README.md"]);

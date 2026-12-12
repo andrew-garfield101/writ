@@ -6080,6 +6080,72 @@ impl Repository {
         })
     }
 
+    /// Finding 244: write only `paths` from seal `seal_id`'s tree to disk.
+    /// An empty `paths` is [`WritError::RestorePathsEmpty`].
+    /// The index, HEAD, the spec heads and every other file are left as
+    /// they are, so the restored files show as changes against the current
+    /// index when they differ from it, and match it when the seal is the
+    /// one the index holds. Every path is checked before anything is
+    /// written: a path the seal does not hold refuses the whole call with
+    /// [`WritError::PathNotInSeal`]. Does not create a seal.
+    pub fn restore_paths(&self, seal_id: &str, paths: &[String]) -> WritResult<RestoreResult> {
+        // CC ruling: an empty list (or only blank names) is an error, so no
+        // caller believes it restored something.
+        if paths
+            .iter()
+            .all(|p| p.trim().trim_start_matches("./").is_empty())
+        {
+            return Err(WritError::RestorePathsEmpty);
+        }
+        let _lock = self.lock()?;
+        let full_id = self.resolve_seal_id(seal_id)?;
+        let seal = self.load_seal(&full_id)?;
+        let target_index = self.load_tree_index(&seal.tree)?;
+        let mut wanted: Vec<(String, String)> = Vec::new();
+        for raw in paths {
+            let rel = raw.trim().trim_start_matches("./").to_string();
+            if rel.is_empty() || wanted.iter().any(|(p, _)| *p == rel) {
+                continue;
+            }
+            self.validate_path(&rel)?;
+            let entry = target_index
+                .entries
+                .get(&rel)
+                .ok_or_else(|| WritError::PathNotInSeal {
+                    seal_id: seal.id.clone(),
+                    path: rel.clone(),
+                })?;
+            wanted.push((rel, entry.hash.clone()));
+        }
+        let mut created = Vec::new();
+        let mut modified = Vec::new();
+        for (rel, hash) in &wanted {
+            let full_path = self.validate_path(rel)?;
+            let exists = full_path.exists();
+            if exists && crate::hash::hash_bytes(&fs::read(&full_path)?) == *hash {
+                continue;
+            }
+            if let Some(parent) = full_path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            let content = self.objects.retrieve(hash)?;
+            crate::own_writes::note(&self.writ_dir, rel); // finding 206
+            fs::write(&full_path, &content)?;
+            if exists {
+                modified.push(rel.clone());
+            } else {
+                created.push(rel.clone());
+            }
+        }
+        Ok(RestoreResult {
+            seal_id: seal.id,
+            created,
+            modified,
+            deleted: Vec::new(),
+            total_files: wanted.len(),
+        })
+    }
+
     /// Update a spec's mutable fields. Bumps `updated_at`.
     pub fn update_spec(&self, id: &str, update: SpecUpdate) -> WritResult<Spec> {
         let mut spec = self.resolve_spec(id)?;
@@ -38955,5 +39021,53 @@ mod finding_179_tests {
         // A head whose spec is gone is skipped too.
         fs::write(heads.join("gone-spec"), "deadbeef").unwrap();
         assert!(repo.log_all().is_ok(), "{:?}", repo.log_all().err());
+    }
+}
+
+#[cfg(test)]
+mod restore_paths_244_tests {
+    use super::*;
+
+    #[test]
+    fn f244_empty_paths_is_an_error_and_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = Repository::init(dir.path()).unwrap();
+        fs::write(dir.path().join("a.txt"), "v1\n").unwrap();
+        let seal = repo
+            .seal(
+                crate::seal::AgentIdentity {
+                    id: "t".into(),
+                    agent_type: crate::seal::AgentType::Agent,
+                },
+                "v1".into(),
+                None,
+                crate::seal::TaskStatus::InProgress,
+                crate::seal::Verification::default(),
+                false,
+            )
+            .unwrap();
+        fs::write(dir.path().join("a.txt"), "working\n").unwrap();
+        for empty in [
+            vec![],
+            vec![String::new()],
+            vec![" ".to_string(), "./".to_string()],
+        ] {
+            let err = repo.restore_paths(&seal.id, &empty).unwrap_err();
+            assert!(
+                matches!(err, WritError::RestorePathsEmpty),
+                "{empty:?}: {err}"
+            );
+        }
+        assert_eq!(
+            fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+            "working\n"
+        );
+        // A named path still restores.
+        repo.restore_paths(&seal.id, &["a.txt".to_string()])
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+            "v1\n"
+        );
     }
 }

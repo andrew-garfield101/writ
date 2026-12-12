@@ -225,8 +225,13 @@ class Repository:
         """Load a seal by ID. Returns the full seal dict."""
         ...
 
-    def restore(self, seal_id: str) -> Dict[str, Any]:
-        """Restore working directory to a previous seal's state."""
+    def restore(self, seal_id: str, paths: Optional[List[str]] = None) -> Dict[str, Any]:
+        """Restore working directory to a previous seal's state.
+
+        With ``paths``, only those files are written from the seal; the
+        index, HEAD and every other file are left as they are. A path the
+        seal does not hold raises and nothing is written.
+        """
         ...
 
     def add_spec(

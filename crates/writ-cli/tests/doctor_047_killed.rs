@@ -427,7 +427,6 @@ fn g245_stale_claim_on_another_host_does_not_say_this_host() {
 /// finding per path. Both shapes: the killed hook's identity gone (the S3
 /// break) and live.
 #[test]
-#[ignore = "finding 251: hook_killed and left_out both name the path (0.4.7, Amis)"]
 fn f251_a_path_named_by_hook_killed_has_no_left_out_finding() {
     for (tag, owner) in [("251-gone", Owner::Gone), ("251-live", Owner::Live)] {
         let p = killed(tag, owner);

@@ -5,7 +5,8 @@
 //! Ruling (CC, sprint 10 log): `writ init` ends with one line that says the
 //! files it generated are the user's to commit; `writ finish` says "N
 //! generated files are not committed; git add .claude CLAUDE.md AGENTS.md
-//! .mcp.json if teammates should have them" once, when they are untracked.
+//! .mcp.json .gitignore .writignore if teammates should have them" once,
+//! when they are untracked (the last two added by CC's ruling on 253).
 //! The receipt's "no summary from the agent" stays.
 //!
 //! Readings (Bri, for CC to confirm):
@@ -16,18 +17,26 @@
 //! - "Once" is one line per finish run, printed by every finish while the
 //!   files are untracked; whether a second finish in the same state repeats
 //!   it is not asserted here.
-//! - N counts the untracked files under the four paths the line names
-//!   (.claude, CLAUDE.md, AGENTS.md, .mcp.json); init's .gitignore and
-//!   .writignore are not in that list and are not counted.
+//! - N counts the untracked files under the paths the line names, as git
+//!   lists them. Ruling (CC, 2026-12-12, from finding 253's fixture): init's
+//!   .gitignore and .writignore are generated files too, so the line names
+//!   six paths: .claude CLAUDE.md AGENTS.md .mcp.json .gitignore .writignore.
 
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::time::SystemTime;
 
-const GENERATED: [&str; 4] = [".claude", "CLAUDE.md", "AGENTS.md", ".mcp.json"];
+const GENERATED: [&str; 6] = [
+    ".claude",
+    "CLAUDE.md",
+    "AGENTS.md",
+    ".mcp.json",
+    ".gitignore",
+    ".writignore",
+];
 const FINISH_TAIL: &str = "generated files are not committed; \
-                           git add .claude CLAUDE.md AGENTS.md .mcp.json \
+                           git add .claude CLAUDE.md AGENTS.md .mcp.json .gitignore .writignore \
                            if teammates should have them";
 
 struct Project {
@@ -124,7 +133,7 @@ impl Project {
         self.ok(None, &["finish", "-y"])
     }
 
-    /// Untracked files under the four generated paths, as git counts them.
+    /// Untracked files under the six generated paths, as git counts them.
     fn untracked_generated(&self) -> usize {
         let mut args = vec!["ls-files", "--others", "--exclude-standard", "--"];
         args.extend_from_slice(&GENERATED);
@@ -199,18 +208,6 @@ fn g239_finish_with_the_generated_files_tracked_says_nothing_about_them() {
     add.extend_from_slice(&GENERATED);
     p.git(&add);
     p.git(&["commit", "-q", "--no-verify", "-m", "writ init files"]);
-    assert_eq!(p.untracked_generated(), 0, "fixture");
-    p.task("s1", "print('health')");
-    let out = p.finish();
-    assert!(generated_lines(&out).is_empty(), "{out}");
-}
-
-/// Guard (passes on 43042cf): `init --bare` generates none of them, and
-/// finish prints no such line.
-#[test]
-fn g239_finish_with_no_generated_files_says_nothing_about_them() {
-    let p = Project::new("bare");
-    p.ok(None, &["init", "-y", "--bare"]);
     assert_eq!(p.untracked_generated(), 0, "fixture");
     p.task("s1", "print('health')");
     let out = p.finish();

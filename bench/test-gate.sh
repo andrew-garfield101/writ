@@ -198,9 +198,16 @@ EXPECTED_IGNORED = {
     # Sprint 8 (0.4.5), assertions before the code (Bri, harness-0-4-5); remove each as it lands.
     # Sprint 11 (0.4.7) item 15, finding 249 (finish_249.rs, Bri); remove when item 15 lands.
     "f249_finish_commits_the_done_specs_sealed_content_and_says_so_in_one_line",  # 249
-    # Sprint 11 (0.4.7) item 4, finding 238 i and ii (finish_marker_238.rs, finish_subject_216.rs, Bri, assert-238); remove when item 4 lands.
-    "f238_finish_doctor_line_has_no_cross_when_clean_and_survival_not_yet_green",  # 238 i
-    "f238_subject_from_a_prompt_title_is_cut_at_a_word_with_no_ellipsis",  # 238 ii
+    # Sprint 11 (0.4.7) item 5, findings 230, 234 and the key line (init_230_234.rs, Bri, assert-230-234); remove when item 5 lands.
+    "f230_init_on_an_empty_repo_says_not_detected_and_writes_by_default",  # 230
+    "f230_init_with_claude_present_says_detected_and_why",  # 230
+    "f230_init_output_has_no_dashes_as_punctuation",  # 230
+    "f_keyline_init_names_the_keys_it_made_and_a_rerun_says_nothing",  # 230 key line
+    "f234_the_seal_option_block_is_the_same_on_all_four_surfaces",  # 234
+    "f234_no_surface_says_all_changes_or_auto_scoped_for_seal",  # 234
+    # Sprint 11 (0.4.7) item 16, finding 254 (window_254.rs, Bri, assert-254); remove when item 16 lands.
+    "f254_sole_open_window_without_text_or_scope_does_not_seal_and_names_the_likelier_writer",  # 254
+    "f254_a_lone_window_seals_and_marks_the_record_window_only",  # 254
 }
 # Gate checks waiting on an implementation: reported, not failed, and a
 # problem once they pass (remove the entry then), like EXPECTED_IGNORED.

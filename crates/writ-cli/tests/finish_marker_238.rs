@@ -149,7 +149,6 @@ fn clean(tag: &str) -> Project {
 }
 
 #[test]
-#[ignore = "finding 238 i: finish prints a cross beside 'fast checks clean' when survival is not yet green (0.4.7 item 4, Amis)"]
 fn f238_finish_doctor_line_has_no_cross_when_clean_and_survival_not_yet_green() {
     // Survival not run.
     let p = clean("notrun");

@@ -248,7 +248,6 @@ fn ends_on_a_prompt_word(rest: &str, prompt: &str) -> bool {
 }
 
 #[test]
-#[ignore = "finding 238 ii: the finish subject from a prompt title ends with an ellipsis (0.4.7 item 4, Amis)"]
 fn f238_subject_from_a_prompt_title_is_cut_at_a_word_with_no_ellipsis() {
     let p = Project::new("238-cut");
     let title = p.auto_from_prompt("auto-238a", LONG_PROMPT);

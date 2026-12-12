@@ -2157,7 +2157,22 @@ fn subject_phrase(spec: &writ_core::spec::Spec) -> String {
         .filter(|t| !t.is_empty() && *t != spec.title.trim())
         .and_then(|t| t.lines().map(str::trim).find(|l| !l.is_empty()))
         .map(writ_core::auto_seal::prompt_title)
-        .unwrap_or_else(|| spec.title.clone())
+        .map(|p| subject_cut(&p))
+        .unwrap_or_else(|| subject_cut(&spec.title))
+}
+
+/// Finding 238: a phrase cut to a word boundary (an auto spec title from a
+/// prompt, `prompt_title`) ends the commit subject without its ellipsis or
+/// a trailing comma, colon or dash. Spec titles keep the ellipsis elsewhere.
+fn subject_cut(phrase: &str) -> String {
+    match phrase.strip_suffix('…') {
+        Some(cut) => cut
+            .trim_end()
+            .trim_end_matches([',', ';', ':', '-'])
+            .trim_end()
+            .to_string(),
+        None => phrase.to_string(),
+    }
 }
 
 /// Finding 216: the spec whose phrase leads the finish subject: the one
@@ -5809,13 +5824,14 @@ fn finish_doctor_gate(
     use colored::Colorize;
     let report = writ_core::doctor::run(repo)?;
     if report.clean {
-        // Finding 112: a check mark only when both tiers are green; the
-        // refusal marker beside a red or not-yet-green survival state.
+        // Finding 112: a check mark only when both tiers are green. Finding
+        // 238: the cross only for red; any other state (not run, changed
+        // since the last green) is not yet green, a neutral dot.
         use writ_core::convergence::survival::SurvivalState;
         let marker = match SurvivalState::current(repo) {
             s if s.is_safe() => "✓".green(),
             SurvivalState::Red { .. } => "✗".red().bold(),
-            _ => "✗".yellow().bold(),
+            _ => "·".dimmed(),
         };
         println!("  {marker} doctor: {}", report.headline);
         return Ok(());

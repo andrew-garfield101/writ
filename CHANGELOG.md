@@ -15,6 +15,8 @@ This project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The stale claim message says "(this host)" after the host name when the claim was taken on this machine, so a reader knows writ checked the process itself. (finding 245)
 - The override line for a seal made with `--allow-removals` after writ refused it for dropping another agent's sealed lines said "<agent> accepted <other>'s version of <file>", the opposite of what happened. It now says "<agent> kept its own version of <file> and removed N line(s) sealed by <other> after being told (seal ...)", in the seal output and the receipt. A seal that removes the sealer's own earlier lines in favour of another agent's version still says "accepted <other>'s version". Seals recorded before 0.4.7 read as they did. (finding 250)
 - After a hook was killed, a file it named could be reported twice by `writ doctor`, as `hook_killed` and as `left_out`, and the `left_out` fix was offered to any agent. While a `hook_killed` finding stands, it is the only finding for its files. (finding 251)
+- `writ finish` printed a cross beside "doctor: fast checks clean; survival not run", a failure mark next to the word clean. The cross now appears only when survival is red; a check mark still needs both tiers green, and every other state (survival not run, or changed since it was last green) shows a neutral dot. The doctor text is unchanged. (finding 238)
+- The `writ finish` commit subject taken from an auto spec title ended with "…" when the prompt was longer than the title allows. The subject now ends at the last whole word with no ellipsis; spec titles keep it everywhere else. (finding 238)
 
 ### Added
 

@@ -202,6 +202,8 @@ EXPECTED_IGNORED = {
     "f244_restore_paths_restores_only_the_named_path_from_the_seal",  # 244
     "f244_hook_refusal_names_the_one_file_restore_and_it_works_pasted",  # 244
     "f244_restore_paths_takes_several_paths_and_leaves_the_rest",  # 244
+    # Sprint 11 (0.4.7) finding 251, hook_killed suppresses left_out (doctor_047_killed.rs, Bri, assert-251); remove when 251 lands.
+    "f251_a_path_named_by_hook_killed_has_no_left_out_finding",  # 251
 }
 # Gate checks waiting on an implementation: reported, not failed, and a
 # problem once they pass (remove the entry then), like EXPECTED_IGNORED.

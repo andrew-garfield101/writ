@@ -427,6 +427,21 @@ def test_f242_killed_hook_break_clears_when_models_is_sealed_under_a_fresh_spec(
 
 @pytest.mark.skipif(not UNDER_TEST.exists(), reason=f"needs a writ build at {UNDER_TEST} "
                     "(set WT_WRIT_UNDER_TEST)")
+@pytest.mark.xfail(strict=True, reason="finding 251: hook_killed and left_out both name models.py "
+                   "until the 251 fix lands (Amis); strict")
+def test_f251_killed_hook_break_reports_models_once_as_hook_killed_not_left_out(tmp_path):
+    """Before any fresh seal: models.py is named by hook_killed only."""
+    repo = small_repo(tmp_path)
+    breaks.prepare(repo, str(UNDER_TEST))
+    entry = breaks.apply_break("killed-hook", repo, tmp_path / "out", str(UNDER_TEST))
+    rel = entry["state"]["file"]
+    checks = [f.get("check") for f in breaks.doctor(repo, str(UNDER_TEST)).get("findings", [])
+              if rel in (f.get("paths") or [])]
+    assert checks == ["hook_killed"], f"251: one finding for {rel}: {checks}"
+
+
+@pytest.mark.skipif(not UNDER_TEST.exists(), reason=f"needs a writ build at {UNDER_TEST} "
+                    "(set WT_WRIT_UNDER_TEST)")
 def test_f245_stale_claim_break_message_says_this_host(tmp_path):
     repo = small_repo(tmp_path)
     breaks.prepare(repo, str(UNDER_TEST))

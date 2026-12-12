@@ -418,3 +418,44 @@ fn g245_stale_claim_on_another_host_does_not_say_this_host() {
         "245: another host is not this host: {msg}"
     );
 }
+
+// ── 251: hook_killed suppresses left_out for its paths ─────────────────
+
+/// Finding 251 (ruling, sprint 11 plan): while a `hook_killed` finding
+/// stands for a path, doctor does not also report that path as `left_out`
+/// (whose fix any agent may run), the same way `seal_refused` does: one
+/// finding per path. Both shapes: the killed hook's identity gone (the S3
+/// break) and live.
+#[test]
+#[ignore = "finding 251: hook_killed and left_out both name the path (0.4.7, Amis)"]
+fn f251_a_path_named_by_hook_killed_has_no_left_out_finding() {
+    for (tag, owner) in [("251-gone", Owner::Gone), ("251-live", Owner::Live)] {
+        let p = killed(tag, owner);
+        let (v, _) = p.doctor();
+        let k = findings(&v, "hook_killed");
+        assert!(
+            k.iter().any(|f| f["paths"]
+                .as_array()
+                .is_some_and(|ps| ps.iter().any(|x| x == PATH))),
+            "fixture ({tag}): hook_killed names {PATH}:\n{v:#}"
+        );
+        let both: Vec<&str> = v["findings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|f| {
+                f["paths"]
+                    .as_array()
+                    .is_some_and(|ps| ps.iter().any(|x| x == PATH))
+            })
+            .filter_map(|f| f["check"].as_str())
+            .collect();
+        assert!(
+            findings(&v, "left_out").iter().all(|f| !f["paths"]
+                .as_array()
+                .is_some_and(|ps| ps.iter().any(|x| x == PATH))),
+            "251 ({tag}): no left_out for {PATH} while hook_killed stands; checks naming it: {both:?}"
+        );
+        assert_eq!(both, ["hook_killed"], "251 ({tag}): one finding per path");
+    }
+}

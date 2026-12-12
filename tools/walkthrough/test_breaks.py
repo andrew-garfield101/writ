@@ -394,3 +394,49 @@ def test_f241_refusal_break_verifies_as_seal_refused_on_the_build_under_test(tmp
     assert entry["expected_check"] == "seal_refused", entry
     res = breaks.verify(out, str(UNDER_TEST), refusal_mode="seal_refused")
     assert [r["ok"] for r in res] == [True], [r["line"] for r in res]
+
+
+# ---------------------------------------------------------------------------
+# 0.4.7 item 2 exit criterion on the build under test (findings 242, 245)
+# ---------------------------------------------------------------------------
+
+def person_run(repo: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(list(args), cwd=repo, env=breaks.person_env(str(UNDER_TEST)),
+                          capture_output=True, text=True, stdin=subprocess.DEVNULL)
+
+
+@pytest.mark.skipif(not UNDER_TEST.exists(), reason=f"needs a writ build at {UNDER_TEST} "
+                    "(set WT_WRIT_UNDER_TEST)")
+@pytest.mark.xfail(strict=True, reason="finding 242: hook_killed outlives the seal of its path "
+                   "until 0.4.7 item 2 lands (Amis); strict, so the marker comes off when it does")
+def test_f242_killed_hook_break_clears_when_models_is_sealed_under_a_fresh_spec(tmp_path):
+    repo = small_repo(tmp_path)
+    breaks.prepare(repo, str(UNDER_TEST))
+    out = tmp_path / "out"
+    entry = breaks.apply_break("killed-hook", repo, out, str(UNDER_TEST))
+    rel = entry["state"]["file"]
+    assert rel == "models.py"
+    w = str(UNDER_TEST)
+    p = person_run(repo, w, "spec", "add", "walker follow up", "--id", "walker-fix", "--claim")
+    assert p.returncode == 0, p.stdout + p.stderr
+    p = person_run(repo, w, "seal", "-s", "seal models.py", "--spec", "walker-fix",
+                   "--paths", rel)
+    assert p.returncode == 0, p.stdout + p.stderr
+    v = breaks.doctor(repo, w)
+    assert [f for f in v.get("findings", []) if f.get("check") == "hook_killed"] == [], v
+    assert v["_rc"] == 0, v
+
+
+@pytest.mark.skipif(not UNDER_TEST.exists(), reason=f"needs a writ build at {UNDER_TEST} "
+                    "(set WT_WRIT_UNDER_TEST)")
+@pytest.mark.xfail(strict=True, reason="finding 245: the stale claim message does not say "
+                   "(this host) until 0.4.7 item 2 lands (Amis); strict")
+def test_f245_stale_claim_break_message_says_this_host(tmp_path):
+    repo = small_repo(tmp_path)
+    breaks.prepare(repo, str(UNDER_TEST))
+    out = tmp_path / "out"
+    entry = breaks.apply_break("stale-claim", repo, out, str(UNDER_TEST))
+    s = [f for f in breaks.doctor(repo, str(UNDER_TEST)).get("findings", [])
+         if f.get("check") == "stale_claim" and entry["state"]["spec"] in f.get("message", "")]
+    assert len(s) == 1, s
+    assert "(this host)" in s[0]["message"], s[0]["message"]

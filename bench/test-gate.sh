@@ -196,8 +196,13 @@ EXPECTED_IGNORED = {
     "f136_info_note_on_a_committed_spec_survives_the_bound_in_both_tiers",  # 136 info variant (Haris)
     "repo::tests::f222_concurrent_seals_and_updates_lose_no_sealed_by",  # 222: fix built and held out of 0.4.6 (7% over the 50x5 line); remove when 222 proper lands
     # Sprint 8 (0.4.5), assertions before the code (Bri, harness-0-4-5); remove each as it lands.
-    # Sprint 11 (0.4.7) item 1, findings 241 and 247 (doctor_047.rs, Bri, assert-241-247); remove when item 1 lands.
-    "f249_finish_commits_the_done_specs_sealed_content_and_says_so_in_one_line",  # 249 (finish_249.rs, item 15)
+    # Sprint 11 (0.4.7) item 15, finding 249 (finish_249.rs, Bri); remove when item 15 lands.
+    "f249_finish_commits_the_done_specs_sealed_content_and_says_so_in_one_line",  # 249
+    # Sprint 11 (0.4.7) item 2, findings 242, 245, 250 (doctor_047_killed.rs, override_250.rs, Bri, assert-242-245-250); remove when item 2 lands.
+    "f242_hook_killed_clears_once_anyone_seals_the_path_under_a_fresh_spec",  # 242
+    "f242_identity_gone_path_unsealed_says_a_human_may_seal_with_a_pasteable_fix",  # 242
+    "f245_stale_claim_on_this_host_says_this_host",  # 245
+    "f250_foreign_line_override_says_kept_its_own_version_and_removed_their_lines",  # 250
 }
 # Gate checks waiting on an implementation: reported, not failed, and a
 # problem once they pass (remove the entry then), like EXPECTED_IGNORED.

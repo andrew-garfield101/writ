@@ -481,13 +481,14 @@ fn g254_drain_skips_a_write_that_falls_in_another_agents_command() {
     assert_eq!(p.sealers_of(PATH), [ALPHA], "not sealed to {ALPHA} again");
 }
 
-/// (d) A lone window: B is the only agent with a window and its command
-/// never names the file. If the hook still seals it to B, the record says
-/// the attribution was by window only; if it does not, B is asked. Either
-/// way no unmarked window only seal.
+/// (d) A lone window (ruling refined by CC, 2026-12-12): B is the only
+/// agent with a window open or closing anywhere near the write, and its
+/// command never names the file. A lone agent keeps sealing (finding 153):
+/// the path is sealed to B, and the record says the attribution was by
+/// window only (`by: window_only`).
 #[test]
 #[ignore = "finding 254: a window only attribution is not marked on the record (0.4.7 item 16, Amis)"]
-fn f254_a_window_only_attribution_is_marked_or_asked() {
+fn f254_a_lone_window_seals_and_marks_the_record_window_only() {
     let p = Project::new("lone");
     p.bash_pre(BRAVO, "sess-b", "toolu_b_2", "cargo build --release");
     std::thread::sleep(Duration::from_millis(30));
@@ -496,16 +497,17 @@ fn f254_a_window_only_attribution_is_marked_or_asked() {
     let told = p.bash_post(BRAVO, "sess-b", "toolu_b_2", "cargo build --release");
     let log = p.hooks_log();
     let mine = records_for(&log, BRAVO);
-    if p.sealers_of(PATH).iter().any(|a| a == BRAVO) {
-        assert!(
-            mine.iter().any(|r| r["by"] == "window_only"),
-            "254: a seal on window evidence alone says so (by: window_only): {mine:#?}"
-        );
-    } else {
-        assert!(
-            told.join("\n")
-                .contains(&format!("writ seal --paths {PATH}")),
-            "254: not sealed, so B is asked: {told:?}"
-        );
-    }
+    assert_eq!(
+        p.sealers_of(PATH),
+        [BRAVO],
+        "254: a lone agent's window still seals ({PATH}); told {told:?}; records {mine:#?}"
+    );
+    assert!(
+        told.is_empty(),
+        "254: a lone window seal asks nothing: {told:?}"
+    );
+    assert!(
+        mine.iter().any(|r| r["by"] == "window_only"),
+        "254: the seal on window evidence alone says so (by: window_only): {mine:#?}"
+    );
 }

@@ -191,3 +191,93 @@ fn f216_summary_headline_lists_most_sealed_spec_first() {
         "{headline}"
     );
 }
+
+// ── 238 ii (0.4.7 item 4): the subject from a title that is the prompt ──
+
+/// The persona's prompt (S1 run 1): one sentence longer than the auto spec
+/// title limit, so the title is the prompt cut at a word with "…".
+const LONG_PROMPT: &str = "Add a GET /health endpoint to app.py that returns a JSON status \
+                           with the app version and the current server time";
+
+impl Project {
+    /// An auto spec titled from `prompt` as the hook titles it, one seal of
+    /// a file by cc, closed by SessionEnd's shape (done, no closing words),
+    /// so finish takes the subject from the title.
+    fn auto_from_prompt(&self, id: &str, prompt: &str) -> String {
+        let repo = Repository::open(&self.root).unwrap();
+        let title = writ_core::auto_seal::prompt_title(prompt);
+        let mut spec = writ_core::spec::Spec::new(id.into(), title.clone(), "".into());
+        spec.auto = Some(AutoSpec {
+            session: "s-238".into(),
+            parent: None,
+            host_agent_id: None,
+            host_agent_type: None,
+            closed_by_session_end: None,
+        });
+        repo.add_spec(&spec).unwrap();
+        self.ok("cc", &["spec", "claim", id, "--agent", "cc"]);
+        fs::write(self.root.join("app.py"), "print('health')\n").unwrap();
+        self.ok(
+            "cc",
+            &[
+                "seal",
+                "-s",
+                "auto: Write app.py",
+                "--agent",
+                "cc",
+                "--spec",
+                id,
+                "--paths",
+                "app.py",
+            ],
+        );
+        self.ok("cc", &["spec", "done", id, "--agent", "cc", "--no-seal"]);
+        title
+    }
+}
+
+/// The subject after "writ: " is a prefix of `prompt` that ends on a whole
+/// word.
+fn ends_on_a_prompt_word(rest: &str, prompt: &str) -> bool {
+    !rest.is_empty()
+        && prompt.starts_with(rest)
+        && prompt[rest.len()..]
+            .chars()
+            .next()
+            .is_none_or(char::is_whitespace)
+}
+
+#[test]
+#[ignore = "finding 238 ii: the finish subject from a prompt title ends with an ellipsis (0.4.7 item 4, Amis)"]
+fn f238_subject_from_a_prompt_title_is_cut_at_a_word_with_no_ellipsis() {
+    let p = Project::new("238-cut");
+    let title = p.auto_from_prompt("auto-238a", LONG_PROMPT);
+    assert!(
+        title.ends_with('…'),
+        "fixture: the title is the prompt cut with an ellipsis: {title}"
+    );
+    p.ok("human", &["finish", "-y"]);
+    let subject = p.subject();
+    assert!(
+        !subject.contains('…') && !subject.contains("..."),
+        "238 ii: no ellipsis in the subject: {subject}"
+    );
+    let rest = subject
+        .strip_prefix("writ: ")
+        .unwrap_or_else(|| panic!("subject shape: {subject}"));
+    assert!(
+        ends_on_a_prompt_word(rest, LONG_PROMPT),
+        "238 ii: the subject is the prompt cut at a word boundary: {subject}"
+    );
+}
+
+/// Guard: a prompt that fits is the whole subject, unchanged.
+#[test]
+fn g238_subject_from_a_short_prompt_title_is_the_whole_prompt() {
+    let p = Project::new("238-short");
+    let prompt = "Add a GET /health endpoint to app.py";
+    let title = p.auto_from_prompt("auto-238b", prompt);
+    assert_eq!(title, prompt, "fixture");
+    p.ok("human", &["finish", "-y"]);
+    assert_eq!(p.subject(), format!("writ: {prompt}"));
+}

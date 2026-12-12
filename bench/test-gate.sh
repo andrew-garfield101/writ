@@ -198,6 +198,9 @@ EXPECTED_IGNORED = {
     # Sprint 8 (0.4.5), assertions before the code (Bri, harness-0-4-5); remove each as it lands.
     # Sprint 11 (0.4.7) item 15, finding 249 (finish_249.rs, Bri); remove when item 15 lands.
     "f249_finish_commits_the_done_specs_sealed_content_and_says_so_in_one_line",  # 249
+    # Sprint 11 (0.4.7) item 4, finding 238 i and ii (finish_marker_238.rs, finish_subject_216.rs, Bri, assert-238); remove when item 4 lands.
+    "f238_finish_doctor_line_has_no_cross_when_clean_and_survival_not_yet_green",  # 238 i
+    "f238_subject_from_a_prompt_title_is_cut_at_a_word_with_no_ellipsis",  # 238 ii
 }
 # Gate checks waiting on an implementation: reported, not failed, and a
 # problem once they pass (remove the entry then), like EXPECTED_IGNORED.

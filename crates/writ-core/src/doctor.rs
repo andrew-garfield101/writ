@@ -278,6 +278,10 @@ pub struct DoctorReport {
     /// `clean` or "safe to finish".
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub survival_info: Vec<String>,
+    /// Finding 260: which survival run `--survival` made (cached,
+    /// incremental or full, and why full). `None` on the fast tier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub survival_run: Option<crate::convergence::survival::SurvivalRun>,
     /// Fast tier info lines (finding 215): not findings, never affect
     /// `clean`, the exit code or "safe to finish".
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -319,6 +323,7 @@ impl DoctorReport {
             survival_last_green: None,
             survival: crate::convergence::survival::SurvivalState::NotRun.note(),
             survival_info: Vec::new(),
+            survival_run: None,
             info: Vec::new(),
             checks_run,
             clean: findings.is_empty(),
@@ -513,6 +518,7 @@ pub fn run_survival(repo: &Repository) -> WritResult<DoctorReport> {
     let (fast_red, fast_yellow) = (report.red, report.yellow);
     report.findings.extend(tier.cache.findings.iter().cloned());
     report.survival_info = tier.cache.info.clone();
+    report.survival_run = Some(tier.run.clone());
     report.red = report
         .findings
         .iter()

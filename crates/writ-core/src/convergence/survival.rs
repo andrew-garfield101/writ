@@ -1457,6 +1457,18 @@ pub struct FileSurvival {
     /// Own lines an own override replaced with another spec's content.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub captured: Vec<CapturedLine>,
+    /// Finding 260: the target lines this verdict relied on being
+    /// present (line hash, copies needed). A later target that still holds
+    /// every one of them gives the same verdict (lost can only shrink).
+    #[serde(skip)]
+    pub relied: Vec<(u64, usize)>,
+}
+
+/// Finding 260: a line's 64 bit key in the survival anchor (the first 8
+/// bytes of its BLAKE3).
+pub fn line_key(l: &str) -> u64 {
+    let h = blake3::hash(l.as_bytes());
+    u64::from_le_bytes(h.as_bytes()[..8].try_into().unwrap())
 }
 
 /// Survival of one spec's sealed additions.
@@ -1964,7 +1976,7 @@ fn audit_with(
 
     // Every seal in the store (global chain and every spec chain), oldest
     // first: under seal isolation most seals are only on spec chains.
-    let mut all_seals = repo.log_all()?;
+    let (mut all_seals, _) = store_seals(repo)?;
     all_seals.sort_by_key(|s| s.timestamp);
     // Finding 136: store order (each seal's parent), for "was this content
     // sealed before that seal" independent of wall clocks.
@@ -2186,6 +2198,7 @@ fn audit_with(
                     lost: Vec::new(),
                     superseded: Vec::new(),
                     captured: Vec::new(),
+                    relied: Vec::new(),
                 });
                 continue;
             }
@@ -2370,6 +2383,7 @@ fn audit_file(
         lost: Vec::new(),
         superseded: Vec::new(),
         captured: Vec::new(),
+        relied: Vec::new(),
     };
 
     let Some(last_hash) = v.last_new.as_deref() else {
@@ -2517,6 +2531,20 @@ fn audit_file(
         *file.earlier.entry(by.to_string()).or_default() += 1;
     }
     file.checked += kept.len();
+    let mut relied: HashMap<&str, usize> = HashMap::new();
+    {
+        let mut kc: HashMap<&str, usize> = HashMap::new();
+        for &i in &kept {
+            *kc.entry(version_lines[i]).or_default() += 1;
+        }
+        let vc = counts(version_lines.iter().copied());
+        for (l, _) in kc {
+            let need = have.get(l).copied().unwrap_or(0).min(vc[l]);
+            if need > 0 {
+                relied.insert(l, need);
+            }
+        }
+    }
     for i in content_gone(kept, &version_lines, &have) {
         let text = version_lines[i];
         candidates.push(Candidate {
@@ -2662,6 +2690,10 @@ fn audit_file(
         };
         for l in gone {
             if have.contains_key(l) || version_lines.contains(&l) {
+                if !version_lines.contains(&l) {
+                    let e = relied.entry(l).or_default();
+                    *e = (*e).max(1);
+                }
                 if is_override {
                     file.checked += 1;
                 }
@@ -2720,6 +2752,8 @@ fn audit_file(
             }
         }
     }
+    file.relied = relied.iter().map(|(l, n)| (line_key(l), *n)).collect();
+    file.relied.sort_unstable();
     if candidates.is_empty() {
         return Ok(file);
     }
@@ -2825,6 +2859,156 @@ fn audit_file(
     Ok(file)
 }
 
+// ── The survival anchor (finding 260) ──
+
+/// `.writ/survival_anchor.json` (finding 260): what the last green, note
+/// free run relied on. Read only by the survival tier, never the fast tier.
+pub const SURVIVAL_ANCHOR_FILE: &str = "survival_anchor.json";
+
+/// Finding 260: what the last green, note free run relied on.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SurvivalAnchor {
+    pub version: String,
+    pub ignore_key: String,
+    pub accepted: Vec<String>,
+    /// Seal ids in the store at the anchor, sorted.
+    pub seals: Vec<String>,
+    /// Committed spec ids at the anchor, sorted.
+    pub committed: Vec<String>,
+    /// Path -> git HEAD blob id at the anchor ("" when HEAD lacks it).
+    pub oids: std::collections::BTreeMap<String, String>,
+    /// Committed spec -> path -> lines its verdict relied on.
+    pub relied:
+        std::collections::BTreeMap<String, std::collections::BTreeMap<String, Vec<(u64, usize)>>>,
+}
+
+impl SurvivalAnchor {
+    fn path(repo: &crate::Repository) -> std::path::PathBuf {
+        repo.writ_dir().join(SURVIVAL_ANCHOR_FILE)
+    }
+    /// The anchor file, if its hash is the one the cache recorded.
+    fn load(repo: &crate::Repository, key: &str) -> Option<Self> {
+        if key.is_empty() {
+            return None;
+        }
+        let b = std::fs::read(Self::path(repo)).ok()?;
+        if blake3::hash(&b).to_hex().as_str() != key {
+            return None;
+        }
+        serde_json::from_slice(&b).ok()
+    }
+    /// Write it; the key for the cache ("" when the write failed).
+    fn save(&self, repo: &crate::Repository) -> String {
+        let Ok(b) = serde_json::to_vec(self) else {
+            return String::new();
+        };
+        match crate::fsutil::write_advisory(&Self::path(repo), &b) {
+            Ok(_) => blake3::hash(&b).to_hex().to_string(),
+            Err(_) => String::new(),
+        }
+    }
+}
+
+fn seal_ids_on_disk(repo: &crate::Repository) -> Option<Vec<String>> {
+    let mut v: Vec<String> = std::fs::read_dir(repo.writ_dir().join("seals"))
+        .ok()?
+        .filter_map(|e| e.ok())
+        .map(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .trim_end_matches(".json")
+                .to_string()
+        })
+        .collect();
+    v.sort();
+    Some(v)
+}
+
+/// HEAD blob id per path ("" when HEAD lacks it); None without git.
+#[cfg(feature = "bridge")]
+fn head_oids(repo: &crate::Repository, paths: &[&str]) -> Option<HashMap<String, String>> {
+    let g = git2::Repository::discover(repo.root()).ok()?;
+    let tree = g.head().ok()?.peel_to_tree().ok()?;
+    Some(
+        paths
+            .iter()
+            .map(|p| {
+                let oid = tree
+                    .get_path(std::path::Path::new(p))
+                    .ok()
+                    .filter(|e| e.kind() == Some(git2::ObjectType::Blob))
+                    .map(|e| e.id().to_string())
+                    .unwrap_or_default();
+                (p.to_string(), oid)
+            })
+            .collect(),
+    )
+}
+#[cfg(not(feature = "bridge"))]
+fn head_oids(_repo: &crate::Repository, _paths: &[&str]) -> Option<HashMap<String, String>> {
+    None
+}
+
+/// Which committed, unchanged specs the anchor still vouches for, and which
+/// must be audited again because a path they relied on changed at HEAD.
+fn anchor_carry(
+    repo: &crate::Repository,
+    a: &SurvivalAnchor,
+    candidates: &[String],
+) -> crate::error::WritResult<(Vec<String>, Vec<String>)> {
+    let mut paths: Vec<&str> = candidates
+        .iter()
+        .filter_map(|id| a.relied.get(id))
+        .flat_map(|m| m.keys().map(String::as_str))
+        .collect();
+    paths.sort_unstable();
+    paths.dedup();
+    let Some(now) = head_oids(repo, &paths) else {
+        return Ok((Vec::new(), candidates.to_vec()));
+    };
+    let changed: Vec<String> = paths
+        .iter()
+        .filter(|p| a.oids.get(**p) != now.get(**p))
+        .map(|p| p.to_string())
+        .collect();
+    let blobs = repo.git_head_blobs(&changed)?;
+    let mut have: HashMap<&str, HashMap<u64, usize>> = HashMap::new();
+    for p in &changed {
+        let mut m = HashMap::new();
+        if let Some(b) = blobs.get(p) {
+            for l in String::from_utf8_lossy(b).lines() {
+                *m.entry(line_key(l)).or_default() += 1;
+            }
+        }
+        have.insert(p.as_str(), m);
+    }
+    let (mut carry, mut redo) = (Vec::new(), Vec::new());
+    for id in candidates {
+        let Some(m) = a.relied.get(id) else {
+            redo.push(id.clone());
+            continue;
+        };
+        let ok = m.iter().all(|(p, lines)| {
+            let Some(h) = have.get(p.as_str()) else {
+                return true; // same blob as at the anchor
+            };
+            let was = a.oids.get(p).map(String::as_str).unwrap_or("");
+            let is = now.get(p).map(String::as_str).unwrap_or("");
+            // Existence changed: statuses (deleted, ignored) may change.
+            (was.is_empty() == is.is_empty())
+                && lines
+                    .iter()
+                    .all(|(k, n)| h.get(k).copied().unwrap_or(0) >= *n)
+        });
+        if ok {
+            carry.push(id.clone());
+        } else {
+            redo.push(id.clone());
+        }
+    }
+    Ok((carry, redo))
+}
+
 // ── Survival tier (`writ doctor --survival`, before finish, on watch) ──
 
 /// Cache of the last survival tier run, `.writ/survival_cache.json`.
@@ -2870,6 +3054,11 @@ pub struct SurvivalCache {
     /// long-committed specs may appear or go, so the next run is full.
     #[serde(default)]
     pub ignore_key: String,
+    /// Finding 260: BLAKE3 of `survival_anchor.json` as this run left it.
+    /// The anchor counts only while this matches, so removing the cache
+    /// forces a full run; the fast tier never opens the anchor file.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub anchor_key: String,
 }
 
 /// Finding 136: the root ignore files (`.gitignore`, `.writignore`,
@@ -3030,6 +3219,9 @@ pub fn state_key(repo: &crate::Repository, paths: &[String]) -> Option<String> {
     for a in accepted_removals(repo) {
         h.update(format!("a {a}\n").as_bytes());
     }
+    // Finding 260: a moved git HEAD or a changed ignore file is a change.
+    h.update(format!("i {}\n", ignore_key(repo)).as_bytes());
+    h.update(format!("g {}\n", git_head_key(repo.root())).as_bytes());
     for p in paths {
         match std::fs::metadata(repo.root().join(p)) {
             Ok(m) => h.update(format!("f {p} {} {}\n", m.len(), mtime(&m)).as_bytes()),
@@ -3037,6 +3229,50 @@ pub fn state_key(repo: &crate::Repository, paths: &[String]) -> Option<String> {
         };
     }
     Some(h.finalize().to_hex().to_string())
+}
+
+/// Finding 260: git's HEAD commit as text, read from the files (no git
+/// library, the fast tier reads it): HEAD, the ref it names, or that ref's
+/// line in packed-refs. "absent" without a git directory.
+fn git_head_key(root: &std::path::Path) -> String {
+    let mut dir = Some(root);
+    let git = loop {
+        let Some(d) = dir else {
+            return "absent".to_string();
+        };
+        let g = d.join(".git");
+        if g.is_dir() {
+            break g;
+        }
+        if let Ok(t) = std::fs::read_to_string(&g) {
+            if let Some(p) = t.trim().strip_prefix("gitdir:") {
+                break d.join(p.trim());
+            }
+        }
+        dir = d.parent();
+    };
+    let Ok(head) = std::fs::read_to_string(git.join("HEAD")) else {
+        return "absent".to_string();
+    };
+    let head = head.trim();
+    let Some(r) = head.strip_prefix("ref:").map(str::trim) else {
+        return head.to_string();
+    };
+    // A linked worktree keeps its refs in the common directory.
+    let common = std::fs::read_to_string(git.join("commondir"))
+        .map(|c| git.join(c.trim()))
+        .unwrap_or_else(|_| git.clone());
+    for base in [&git, &common] {
+        if let Ok(t) = std::fs::read_to_string(base.join(r)) {
+            return format!("{r} {}", t.trim());
+        }
+    }
+    let packed = std::fs::read_to_string(common.join("packed-refs")).unwrap_or_default();
+    let line = packed
+        .lines()
+        .find(|l| l.split_whitespace().nth(1) == Some(r))
+        .unwrap_or("unborn");
+    format!("{r} {line}")
 }
 
 fn mtime(m: &std::fs::Metadata) -> i128 {
@@ -3053,6 +3289,182 @@ pub struct TierRun {
     /// Served from the cache (nothing changed since the last run).
     pub cached: bool,
     pub report: Option<AuditReport>,
+    /// Finding 260: which run this was, and why a full one.
+    pub run: SurvivalRun,
+}
+
+/// Finding 260: the kind of survival run doctor made (`survival_run` in
+/// `writ doctor --survival --format json`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SurvivalRun {
+    /// `"cached"`, `"incremental"` or `"full"`.
+    pub kind: String,
+    /// Why the run was full; empty otherwise.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reason: String,
+}
+
+impl SurvivalRun {
+    fn new(kind: &str, reason: impl Into<String>) -> Self {
+        Self {
+            kind: kind.to_string(),
+            reason: reason.into(),
+        }
+    }
+
+    /// The human line: "survival run: incremental", "survival run: full (why)".
+    pub fn describe(&self) -> String {
+        match self.reason.as_str() {
+            "" => format!("survival run: {}", self.kind),
+            r => format!("survival run: {} ({r})", self.kind),
+        }
+    }
+}
+
+/// Every seal the store's history reaches, as [`crate::Repository::log_all`]
+/// walks it (the global chain, each spec head, the archived merge tips),
+/// with two differences: a walk stops at a seal already collected (its
+/// ancestors were collected by the walk that reached it), and a seal
+/// missing from the store ends its walk and is returned in the second list
+/// instead of failing the run (finding 261: after `gc run --committed`).
+pub fn store_seals(repo: &crate::Repository) -> crate::error::WritResult<(Vec<Seal>, Vec<String>)> {
+    use crate::error::WritError;
+    let ws = repo
+        .writ_dir()
+        .join("workspaces")
+        .join(repo.active_workspace());
+    let read_tip = |p: &std::path::Path| -> crate::error::WritResult<Option<String>> {
+        let t = std::fs::read_to_string(p)?;
+        let t = t.trim();
+        Ok((!t.is_empty()).then(|| t.to_string()))
+    };
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut all: Vec<Seal> = Vec::new();
+    let mut missing: Vec<String> = Vec::new();
+    let mut walk = |tip: Option<String>,
+                    seen: &mut HashSet<String>,
+                    all: &mut Vec<Seal>|
+     -> crate::error::WritResult<()> {
+        let mut current = tip;
+        while let Some(id) = current {
+            if !seen.insert(id.clone()) {
+                break;
+            }
+            match repo.load_seal(&id) {
+                Ok(seal) => {
+                    current = seal.parent.clone();
+                    all.push(seal);
+                }
+                Err(WritError::ObjectNotFound(_)) => {
+                    missing.push(id);
+                    break;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    };
+    walk(read_tip(&ws.join("HEAD"))?, &mut seen, &mut all)?;
+    let heads = ws.join("heads");
+    if heads.exists() {
+        let mut names: Vec<String> = std::fs::read_dir(&heads)?
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| !n.ends_with(".tmp"))
+            .collect();
+        names.sort();
+        for name in names {
+            let spec = match repo.resolve_spec(&name) {
+                Ok(s) => s,
+                Err(WritError::SpecNotFound(_)) => continue,
+                Err(e) => return Err(e),
+            };
+            let head = ws.join("heads").join(&spec.id);
+            let tip = if head.exists() {
+                read_tip(&head)?
+            } else {
+                None
+            };
+            walk(tip, &mut seen, &mut all)?;
+        }
+    }
+    let merged = ws.join("merged-heads");
+    if merged.exists() {
+        for line in std::fs::read_to_string(&merged)?.lines() {
+            let tip = line.trim();
+            if tip.is_empty() || seen.contains(tip) {
+                continue;
+            }
+            // As log_all: an archived tip that cannot be read ends quietly.
+            let mut current = Some(tip.to_string());
+            while let Some(id) = current {
+                if !seen.insert(id.clone()) {
+                    break;
+                }
+                match repo.load_seal(&id) {
+                    Ok(seal) => {
+                        current = seal.parent.clone();
+                        all.push(seal);
+                    }
+                    Err(_) => break,
+                }
+            }
+        }
+    }
+    all.sort_by_key(|s| std::cmp::Reverse(s.timestamp));
+    missing.sort();
+    missing.dedup();
+    Ok((all, missing))
+}
+
+/// Finding 260: the anchor of the last green, note free run, or why it
+/// cannot vouch for anything now (the reason of the forced full run).
+fn usable_anchor(
+    repo: &crate::Repository,
+    prev: Option<&SurvivalCache>,
+    ignores: &str,
+    accepted: &[String],
+    seals_now: &[String],
+    committed_now: &[String],
+    has_head: bool,
+) -> Result<SurvivalAnchor, String> {
+    let Some(prev) = prev else {
+        return Err(if SurvivalCache::path(repo).exists() {
+            "the survival cache is from another writ version".to_string()
+        } else {
+            "no survival cache".to_string()
+        });
+    };
+    if prev.anchor_key.is_empty() {
+        return Err("no anchor: no green run with no notes since the cache was made".to_string());
+    }
+    if !has_head {
+        return Err("no git HEAD".to_string());
+    }
+    let Some(a) = SurvivalAnchor::load(repo, &prev.anchor_key) else {
+        return Err("the anchor file is missing or does not match the cache".to_string());
+    };
+    if a.version != env!("CARGO_PKG_VERSION") {
+        return Err("the anchor is from another writ version".to_string());
+    }
+    if a.ignore_key != ignores {
+        return Err("the ignore files changed".to_string());
+    }
+    if a.accepted != accepted {
+        return Err("the accepted removals changed".to_string());
+    }
+    let now: HashSet<&str> = seals_now.iter().map(String::as_str).collect();
+    let gone = a.seals.iter().filter(|x| !now.contains(x.as_str())).count();
+    if gone > 0 {
+        return Err(format!(
+            "{gone} seal(s) the anchor saw are gone from the store (gc)"
+        ));
+    }
+    let now: HashSet<&str> = committed_now.iter().map(String::as_str).collect();
+    if let Some(id) = a.committed.iter().find(|x| !now.contains(x.as_str())) {
+        return Err(format!("spec {id} is no longer committed"));
+    }
+    Ok(a)
 }
 
 /// Run the survival tier: every spec not yet committed (against the
@@ -3066,37 +3478,89 @@ pub fn run_tier(repo: &crate::Repository) -> crate::error::WritResult<TierRun> {
             cache: c.clone(),
             cached: true,
             report: None,
+            run: SurvivalRun::new("cached", ""),
         });
     }
     let started = std::time::Instant::now();
     let ignores = ignore_key(repo);
-    // An ignore-rule change can add or retire info notes on any spec: full.
-    let since = prev
-        .as_ref()
-        .filter(|c| c.ignore_key == ignores)
-        .and_then(|c| c.last_green_at);
+    let accepted = accepted_removals(repo);
     let specs = repo.list_specs()?;
+    let committed_now: Vec<String> = {
+        let mut v: Vec<String> = specs
+            .iter()
+            .filter(|s| s.commit_state != crate::spec::CommitState::Uncommitted)
+            .map(|s| s.id.clone())
+            .collect();
+        v.sort();
+        v
+    };
+    let seals_now = seal_ids_on_disk(repo).unwrap_or_default();
+    let has_head = cfg!(feature = "bridge") && repo.git_head_blobs(&[]).is_ok();
+    let anchor = usable_anchor(
+        repo,
+        prev.as_ref(),
+        &ignores,
+        &accepted,
+        &seals_now,
+        &committed_now,
+        has_head,
+    );
     let mut ids: Vec<String> = specs
         .iter()
         .filter(|s| s.commit_state == crate::spec::CommitState::Uncommitted)
         .filter(|s| !s.sealed_by.is_empty())
         .map(|s| s.id.clone())
         .collect();
-    for id in specs_since(repo, since)? {
-        if !ids.contains(&id) {
-            ids.push(id);
-        }
-    }
-    // Finding 136: specs that carried a note last run, whatever the bound.
-    if since.is_some() {
-        for id in prev.iter().flat_map(|c| c.noted_specs.iter()) {
-            if !ids.contains(id) && specs.iter().any(|s| &s.id == id) {
-                ids.push(id.clone());
+    let mut carried: Vec<String> = Vec::new();
+    let run = match &anchor {
+        Err(why) => SurvivalRun::new("full", why.clone()),
+        Ok(_) => SurvivalRun::new("incremental", ""),
+    };
+    let anchor = anchor.ok();
+    match &anchor {
+        None => {
+            for s in &specs {
+                if !ids.contains(&s.id) {
+                    ids.push(s.id.clone());
+                }
             }
+        }
+        Some(a) => {
+            // Specs of seals the anchor did not see (by id, not by clock).
+            let old: HashSet<&str> = a.seals.iter().map(String::as_str).collect();
+            for sid in seals_now.iter().filter(|x| !old.contains(x.as_str())) {
+                if let Ok(seal) = repo.load_seal(sid) {
+                    if let Some(spec) = seal.spec_id {
+                        if !ids.contains(&spec) && specs.iter().any(|s| s.id == spec) {
+                            ids.push(spec);
+                        }
+                    }
+                }
+            }
+            let was: HashSet<&str> = a.committed.iter().map(String::as_str).collect();
+            for id in committed_now.iter().filter(|x| !was.contains(x.as_str())) {
+                if !ids.contains(id) {
+                    ids.push(id.clone());
+                }
+            }
+            for id in prev.iter().flat_map(|c| c.noted_specs.iter()) {
+                if !ids.contains(id) && specs.iter().any(|s| &s.id == id) {
+                    ids.push(id.clone());
+                }
+            }
+            let rest: Vec<String> = specs
+                .iter()
+                .filter(|s| !s.sealed_by.is_empty() && !ids.contains(&s.id))
+                .map(|s| s.id.clone())
+                .collect();
+            let (carry, redo) = anchor_carry(repo, a, &rest)?;
+            carried = carry;
+            ids.extend(redo);
         }
     }
     ids.sort();
-    let against = if cfg!(feature = "bridge") && repo.git_head_blobs(&[]).is_ok() {
+    let anchor_seals = seals_now;
+    let against = if has_head {
         Against::Auto
     } else {
         Against::WorkingTree
@@ -3139,7 +3603,8 @@ pub fn run_tier(repo: &crate::Repository) -> crate::error::WritResult<TierRun> {
         report.specs.sort_by(|a, b| a.spec_id.cmp(&b.spec_id));
         escalations = conv.escalations;
     }
-    let newest = repo.log_all()?.into_iter().max_by_key(|s| s.timestamp);
+    let (history, missing) = store_seals(repo)?;
+    let newest = history.into_iter().max_by_key(|s| s.timestamp);
     let mut paths: Vec<String> = report
         .specs
         .iter()
@@ -3164,7 +3629,73 @@ pub fn run_tier(repo: &crate::Repository) -> crate::error::WritResult<TierRun> {
             prev.as_ref().and_then(|c| c.last_green_at),
         )
     };
-    let info = info_notes(&report);
+    let mut info = info_notes(&report);
+    // Finding 261: a seal the history names but the store no longer holds
+    // (`gc run --committed`) is a note on the verdict, never a crash.
+    if !missing.is_empty() {
+        info.push(format!(
+            "{} seal(s) named in the seal history are not in the store (removed by gc); survival checked the seals that remain",
+            missing.len()
+        ));
+    }
+    // CC ruling 260: a note that means something was not checked blocks the
+    // anchor (a verdict that skipped a path has nothing reliable to record);
+    // an attribution note would not. Every survival_info kind today is a
+    // "not checked" kind: a sealed path git and writ both ignore (111) and
+    // seals gc removed (261). Attribution ("sealed earlier under <spec>",
+    // "in the file before the spec", blank) lives in the survival line of
+    // finish and the receipt, never in survival_info.
+    let unchecked = !info.is_empty();
+    // A green run with no notes writes a new anchor; any other run keeps
+    // the previous one (still valid: everything since is audited again).
+    let mut anchor_key = match (&anchor, &prev) {
+        (Some(_), Some(c)) => c.anchor_key.clone(),
+        _ => String::new(),
+    };
+    if green && findings.is_empty() && !unchecked {
+        anchor_key = String::new();
+    }
+    if green && findings.is_empty() && !unchecked && against == Against::Auto {
+        let mut relied = std::collections::BTreeMap::new();
+        if let Some(a) = &anchor {
+            for id in &carried {
+                if let Some(m) = a.relied.get(id) {
+                    relied.insert(id.clone(), m.clone());
+                }
+            }
+        }
+        let comm: HashSet<&str> = committed_now.iter().map(String::as_str).collect();
+        for sp in report
+            .specs
+            .iter()
+            .filter(|s| comm.contains(s.spec_id.as_str()))
+        {
+            let m: std::collections::BTreeMap<String, Vec<(u64, usize)>> = sp
+                .files
+                .iter()
+                .map(|f| (f.path.clone(), f.relied.clone()))
+                .collect();
+            relied.insert(sp.spec_id.clone(), m);
+        }
+        let mut paths: Vec<&str> = relied
+            .values()
+            .flat_map(|m| m.keys().map(String::as_str))
+            .collect();
+        paths.sort_unstable();
+        paths.dedup();
+        if let Some(oids) = head_oids(repo, &paths) {
+            anchor_key = SurvivalAnchor {
+                version: env!("CARGO_PKG_VERSION").to_string(),
+                ignore_key: ignores.clone(),
+                accepted: accepted.clone(),
+                seals: anchor_seals.clone(),
+                committed: committed_now.clone(),
+                oids: oids.into_iter().collect(),
+                relied,
+            }
+            .save(repo);
+        }
+    }
     // A spec produced a note when one of its files has lost, captured,
     // deleted-but-present or ignored status: the inputs of `findings` and
     // `info_notes`.
@@ -3207,12 +3738,14 @@ pub fn run_tier(repo: &crate::Repository) -> crate::error::WritResult<TierRun> {
         specs_audited: ids.len(),
         noted_specs,
         ignore_key: ignores,
+        anchor_key,
     };
     cache.save(repo);
     Ok(TierRun {
         cache,
         cached: false,
         report: Some(report),
+        run,
     })
 }
 

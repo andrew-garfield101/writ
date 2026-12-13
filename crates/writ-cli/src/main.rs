@@ -11185,6 +11185,10 @@ fn print_doctor_section(d: &writ_core::context::ContextDoctor) {
 /// per finding with its fix command on its own line, ready to paste.
 fn print_doctor_human(report: &writ_core::doctor::DoctorReport) {
     println!("{}", report.headline);
+    // Finding 260: which survival run this was (cached, incremental, full).
+    if let Some(run) = &report.survival_run {
+        println!("  {}", run.describe());
+    }
     for f in &report.findings {
         let tag = match f.severity {
             writ_core::doctor::Severity::Red => "red".red().to_string(),

@@ -255,7 +255,6 @@ fn drop_committed_line(p: &Project) {
 // ── (a) the I4 shape: the headline test ────────────────────────────────
 
 #[test]
-#[ignore = "finding 260: incremental survival says green when a hand commit drops committed lines (0.4.7 item 11, Haris)"]
 fn f260_a_hand_commit_dropping_sealed_lines_reads_red_on_the_incremental_run() {
     let p = committed_and_open("i4");
     drop_committed_line(&p);
@@ -274,7 +273,6 @@ fn f260_a_hand_commit_dropping_sealed_lines_reads_red_on_the_incremental_run() {
 }
 
 #[test]
-#[ignore = "finding 260: incremental survival says green when HEAD alone moved and dropped committed lines (0.4.7 item 11, Haris)"]
 fn f260_a_hand_commit_dropping_sealed_lines_with_no_new_seal_reads_red_too() {
     let p = committed_and_open("i4-head-only");
     drop_committed_line(&p);
@@ -319,7 +317,6 @@ fn g260_i3_head_moved_by_one_added_line_incremental_equals_full() {
 // ── (c) the run kind, and every condition that forces a full run ───────
 
 #[test]
-#[ignore = "finding 260: doctor --survival does not say which kind of run it made (0.4.7 item 11, Haris)"]
 fn f260_the_run_kind_is_reported_cached_incremental_and_full() {
     let p = committed_and_open("kinds");
     let (kind, _) = run_kind(&p.survival());
@@ -349,7 +346,6 @@ fn assert_forces_full(tag: &str, what: &str, change: impl Fn(&Project)) {
 }
 
 #[test]
-#[ignore = "finding 260: no anchor, no forced full run on a version change (0.4.7 item 11, Haris)"]
 fn f260_full_run_forced_when_the_anchor_is_from_another_writ_version() {
     assert_forces_full("version", "an anchor from another writ version", |p| {
         for f in [CACHE, ANCHOR] {
@@ -366,7 +362,6 @@ fn f260_full_run_forced_when_the_anchor_is_from_another_writ_version() {
 }
 
 #[test]
-#[ignore = "finding 260: no anchor, no forced full run on an ignore file change (0.4.7 item 11, Haris)"]
 fn f260_full_run_forced_when_the_ignore_files_change() {
     assert_forces_full("ignore", "a changed .writignore", |p| {
         let w = p.read(".writignore");
@@ -375,17 +370,25 @@ fn f260_full_run_forced_when_the_ignore_files_change() {
 }
 
 #[test]
-#[ignore = "finding 260: no anchor, no forced full run when accepted removals change (0.4.7 item 11, Haris)"]
 fn f260_full_run_forced_when_accepted_removals_change() {
-    assert_forces_full("removals", "a seal with --allow-removals", |p| {
-        // carol drops bob's sealed line on purpose: an accepted removal.
+    assert_forces_full("removals", "finish --accept-removals", |p| {
+        // carol drops bob's sealed line on purpose (a seal that captured another spec's
+        // removal); only `finish --accept-removals <seal>` changes the accepted removals
+        // (.writ/survival_accepted.json), which is what the anchor keys on.
         p.write("mid.txt", "carol\n");
         p.seal("carol", "cut", "mid.txt", &["--allow-removals", "mid.txt"]);
+        let log = p.writ("human", &["log", "--format", "json", "--limit", "1"]);
+        let newest: Value = serde_json::from_slice(&log.stdout).unwrap();
+        let id = newest[0]["id"].as_str().unwrap().to_string();
+        p.ok("human", &["finish", "-y", "--accept-removals", &id]);
+        assert!(
+            p.path(".writ/survival_accepted.json").exists(),
+            "fixture: finish --accept-removals wrote .writ/survival_accepted.json"
+        );
     });
 }
 
 #[test]
-#[ignore = "finding 260: no anchor, no forced full run when a seal it saw is gone (0.4.7 item 11, Haris)"]
 fn f260_full_run_forced_when_a_seal_the_anchor_saw_is_gcd() {
     assert_forces_full("gc", "a gc that removed a committed spec's seals", |p| {
         let before = fs::read_dir(p.path(".writ/seals")).unwrap().count();
@@ -402,7 +405,6 @@ fn f260_full_run_forced_when_a_seal_the_anchor_saw_is_gcd() {
 }
 
 #[test]
-#[ignore = "finding 260: no anchor, no forced full run when a committed spec is reopened (0.4.7 item 11, Haris)"]
 fn f260_full_run_forced_when_a_committed_spec_is_uncommitted_again() {
     // No command uncommits a committed spec (`spec reopen` refuses one), so the record is
     // set back by hand: the state a restored backup or a rewritten history leaves.
@@ -417,7 +419,6 @@ fn f260_full_run_forced_when_a_committed_spec_is_uncommitted_again() {
 }
 
 #[test]
-#[ignore = "finding 260: no anchor, no forced full run without git HEAD (0.4.7 item 11, Haris)"]
 fn f260_full_run_forced_when_there_is_no_git_head() {
     assert_forces_full("nogit", "no git HEAD", |p| {
         fs::rename(p.path(".git"), p.path(".git-away")).unwrap();
@@ -428,7 +429,6 @@ fn f260_full_run_forced_when_there_is_no_git_head() {
 /// file's BLAKE3 (CC, 2026-12-13), so deleting the cache with the anchor kept still forces
 /// a full run: one new seal after that audits every spec.
 #[test]
-#[ignore = "finding 260: no anchor, no anchor_key in the cache yet (0.4.7 item 11, Haris)"]
 fn f260_a_removed_cache_with_the_anchor_kept_forces_a_full_run() {
     let p = committed_and_open("cache-gone");
     let _ = fs::remove_file(p.path(CACHE));
@@ -451,7 +451,6 @@ fn f260_a_removed_cache_with_the_anchor_kept_forces_a_full_run() {
 // ── (d) the anchor is written only by a green run with no notes ────────
 
 #[test]
-#[ignore = "finding 260: no survival anchor file yet (0.4.7 item 11, Haris)"]
 fn f260_the_anchor_is_written_only_by_a_green_run_with_no_notes() {
     // Green, no notes: written.
     let p = committed_and_open("anchor");
@@ -464,18 +463,30 @@ fn f260_the_anchor_is_written_only_by_a_green_run_with_no_notes() {
     let red = verdict(&p.survival_full());
     assert!(!red.green, "fixture: red: {red:?}");
     assert!(!p.path(ANCHOR).exists(), "260: a red run writes no anchor");
-    // Green with a note (a sealed file git now ignores): not written.
+    // Green with a note: a committed spec's path that HEAD lacks and git ignores (finish
+    // commits gen.txt, then a hand commit untracks it and ignores it). A path only git
+    // ignores on an open spec gives no note.
     let q = Project::new("anchor-notes");
     q.write("gen.txt", "generated\n");
     q.seal("dana", "gen", "gen.txt", &[]);
-    q.write(".gitignore", "gen.txt\n");
+    q.ok(
+        "dana",
+        &["spec", "done", "gen", "--agent", "dana", "-s", "gen"],
+    );
+    q.ok("human", &["finish", "-y"]);
+    q.git(&["rm", "-q", "--cached", "gen.txt"]);
+    q.write(".gitignore", &format!("{}gen.txt\n", q.read(".gitignore")));
+    q.git(&["add", ".gitignore"]);
+    q.git(&["commit", "-q", "--no-verify", "-m", "stop tracking gen.txt"]);
     let v = q.survival_full();
-    let notes = v["findings"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|f| f["check"] == "survival" && f["severity"] == "yellow")
-        .count();
+    // Survival notes are info lines (survival_info), plus any yellow survival finding.
+    let notes = v["survival_info"].as_array().map_or(0, |a| a.len())
+        + v["findings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|f| f["check"] == "survival" && f["severity"] == "yellow")
+            .count();
     assert!(
         verdict(&v).green && notes >= 1,
         "fixture: green with a note: {} {:?}",
@@ -528,7 +539,6 @@ fn g260_the_fast_tier_never_reads_the_anchor_file() {
 
 /// The incremental run does read the anchor (so the guard above is about the fast tier).
 #[test]
-#[ignore = "finding 260: no survival anchor file yet (0.4.7 item 11, Haris)"]
 fn f260_the_incremental_run_reads_the_anchor_file() {
     let p = committed_and_open("reads");
     assert!(p.path(ANCHOR).exists(), "260: {ANCHOR} written");

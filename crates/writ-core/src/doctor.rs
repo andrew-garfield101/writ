@@ -609,6 +609,7 @@ pub fn run(repo: &Repository) -> WritResult<DoctorReport> {
     done(CHECK_VERSION_SKEW, &mut checks_run, &mut lap);
 
     findings.extend(check_left_out(repo.root(), &specs, &ctx, &claimed, &actor));
+    findings.extend(check_specless(repo, &claimed, &actor));
     done(CHECK_LEFT_OUT, &mut checks_run, &mut lap);
 
     findings.extend(killed);
@@ -1657,6 +1658,55 @@ fn check_left_out(
         return Vec::new();
     }
     vec![left_out_finding(actor, None, paths)]
+}
+
+/// Finding 253: files a seal with no spec holds, in git's changes, that no
+/// finish will commit. One `left_out` finding with the reason "sealed with
+/// no spec"; the fix adopts them into a spec (seal accepts a named path a
+/// specless seal holds), for the person who sealed them or a human.
+fn check_specless(
+    repo: &Repository,
+    flagged: &std::collections::HashSet<String>,
+    actor: &Actor,
+) -> Vec<DoctorFinding> {
+    let files: Vec<crate::seal_scope::SpeclessFile> = repo
+        .specless_files()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|f| !flagged.contains(&f.path))
+        .collect();
+    if files.is_empty() {
+        return Vec::new();
+    }
+    let paths: Vec<String> = files.iter().map(|f| f.path.clone()).collect();
+    let mut seals: Vec<String> = files
+        .iter()
+        .filter_map(|f| {
+            f.seal_id
+                .as_deref()
+                .map(|s| s[..s.len().min(12)].to_string())
+        })
+        .collect();
+    seals.sort();
+    seals.dedup();
+    let from = if seals.is_empty() {
+        String::new()
+    } else {
+        format!(" (seal {})", seals.join(", "))
+    };
+    let mut f = DoctorFinding::new(
+        CHECK_LEFT_OUT,
+        Severity::Yellow,
+        format!(
+            "{} file(s) sealed with no spec{from}: {}; no finish commits them. The fix adopts them into a spec; it is for the person who sealed them or a human",
+            paths.len(),
+            paths.join(", ")
+        ),
+        seal_fix(actor, None, "adopt work sealed with no spec", &paths),
+        paths,
+    );
+    f.anyone_may_fix = false;
+    vec![f]
 }
 
 /// The subset of `paths` whose working-tree content differs from git HEAD

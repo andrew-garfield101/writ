@@ -2435,6 +2435,32 @@ fn color_risk_level(level: &str) -> colored::ColoredString {
     }
 }
 
+/// Findings 237 and 239: the files `writ init` generates; one list in core.
+use writ_core::template::GENERATED_PATHS;
+
+/// Finding 239: one line when git lists untracked files under
+/// [`GENERATED_PATHS`]; `None` when it lists none or git cannot be run.
+fn generated_untracked_line(root: &Path) -> Option<String> {
+    let out = std::process::Command::new("git")
+        .args(["ls-files", "--others", "--exclude-standard", "--"])
+        .args(GENERATED_PATHS)
+        .current_dir(root)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    let n = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|l| !l.is_empty())
+        .count();
+    (n > 0).then(|| {
+        format!(
+            "{n} generated files are not committed; git add {} if teammates should have them",
+            GENERATED_PATHS.join(" ")
+        )
+    })
+}
+
 /// Identities with a public key in `.writ/keys` (empty when there is none).
 fn signing_key_names(cwd: &Path) -> std::collections::BTreeSet<String> {
     std::fs::read_dir(cwd.join(".writ").join("keys"))
@@ -2799,6 +2825,11 @@ fn cmd_init(
             println!(
                 "{}",
                 "Ready. Agents in this directory will use writ automatically.".bold()
+            );
+            // Finding 237: the last line says whose the generated files are.
+            println!(
+                "The files writ generated ({}) are yours to commit with git if teammates should have them.",
+                GENERATED_PATHS.join(", ")
             );
         }
     }
@@ -4896,6 +4927,33 @@ fn cmd_status(
         );
     }
 
+    // Finding 253: work sealed with no spec, which no finish commits.
+    if !status.specless.is_empty() {
+        println!();
+        println!(
+            "{}",
+            "── Sealed With No Spec ─────────────────────────────".dimmed()
+        );
+        for f in &status.specless {
+            let seal = f
+                .seal_id
+                .as_deref()
+                .map(|s| format!("seal {}, ", &s[..s.len().min(12)]))
+                .unwrap_or_default();
+            println!(
+                "  {}  {}  {}",
+                "⚠".yellow(),
+                f.path,
+                format!("({seal}no spec; no finish commits it)").dimmed()
+            );
+        }
+        println!();
+        println!(
+            "  {}",
+            "Adopt it into a spec: `writ doctor` prints the line.".dimmed()
+        );
+    }
+
     // WV.7: Tasks section — specs with associated workspaces.
     let all_specs = repo.list_specs()?;
     let task_specs: Vec<_> = all_specs.iter().filter(|s| s.workspace.is_some()).collect();
@@ -5456,7 +5514,12 @@ fn cmd_finish(
         // S.1: with specs in use, only completed specs' sealed work is
         // committed. Unsealed changes need --include-unsealed.
         let plan = repo.finish_plan(&[])?;
-        println!("Nothing to commit — no completed specs.");
+        // Finding 253: "nothing to commit" only when nothing sealed waits.
+        if repo.specless_files().unwrap_or_default().is_empty() {
+            println!("Nothing to commit — no completed specs.");
+        } else {
+            println!("No completed specs; nothing was committed.");
+        }
         print_finish_left_out(repo.root(), &plan, false);
         println!();
         println!(
@@ -5625,6 +5688,9 @@ fn cmd_finish(
             "✓".green().bold(),
             landed
         );
+    }
+    if let Some(line) = generated_untracked_line(repo.root()) {
+        println!("  {} {line}", "·".dimmed());
     }
 
     // WV.6: Workspace cleanup after successful commit.
@@ -5892,6 +5958,24 @@ fn print_finish_left_out(root: &Path, plan: &writ_core::repo::FinishPlan, includ
     section(
         "Left out: sealed under specs that are not done yet",
         &in_progress,
+    );
+    // Finding 253: work a seal with no spec holds; no finish commits it.
+    let specless: Vec<String> = Repository::open_from_dir(root)
+        .and_then(|r| r.specless_files())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|f| {
+            let seal = f
+                .seal_id
+                .as_deref()
+                .map(|s| format!(", seal {}", &s[..s.len().min(12)]))
+                .unwrap_or_default();
+            format!("{} (sealed with no spec{seal})", f.path)
+        })
+        .collect();
+    section(
+        "Left out: sealed with no spec (`writ doctor` prints the line that adopts them into a spec)",
+        &specless,
     );
 }
 

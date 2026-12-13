@@ -177,7 +177,6 @@ fn mentions_file_and_reason(out: &str) -> bool {
 // ── Step 2: status ─────────────────────────────────────────────────────
 
 #[test]
-#[ignore = "finding 253: writ status does not count or name a seal with no spec (0.4.7 item 17, Amis)"]
 fn f253_status_counts_the_file_and_names_the_seal_as_having_no_spec() {
     let (p, seal) = specless("status");
     let v: serde_json::Value =
@@ -197,7 +196,6 @@ fn f253_status_counts_the_file_and_names_the_seal_as_having_no_spec() {
 // ── Step 3: doctor ─────────────────────────────────────────────────────
 
 #[test]
-#[ignore = "finding 253: writ doctor is clean after a seal with no spec (0.4.7 item 17, Amis)"]
 fn f253_doctor_reports_the_path_left_out_because_it_was_sealed_with_no_spec() {
     let (p, _) = specless("doctor");
     let out = p.writ(None, &["doctor", "--format", "json"]);
@@ -236,7 +234,6 @@ fn f253_doctor_reports_the_path_left_out_because_it_was_sealed_with_no_spec() {
 // ── Step 4: finish ─────────────────────────────────────────────────────
 
 #[test]
-#[ignore = "finding 253: finish says 'Nothing to commit' while a seal with no spec is in git's changes (0.4.7 item 17, Amis)"]
 fn f253_finish_lists_the_path_with_the_reason_and_does_not_say_nothing_to_commit() {
     let (p, _) = specless("finish");
     let head = p.head();

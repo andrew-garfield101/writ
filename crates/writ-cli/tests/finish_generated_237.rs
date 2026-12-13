@@ -150,7 +150,6 @@ fn generated_lines(out: &str) -> Vec<&str> {
 // ── 237: the init line ─────────────────────────────────────────────────
 
 #[test]
-#[ignore = "finding 237: init does not say the generated files are the user's to commit (0.4.7 item 6, Amis)"]
 fn f237_init_ends_with_one_line_saying_the_generated_files_are_yours_to_commit() {
     let p = Project::new("init");
     let out = p.writ(None, &["init", "-y"]);
@@ -174,7 +173,6 @@ fn f237_init_ends_with_one_line_saying_the_generated_files_are_yours_to_commit()
 // ── 239: the finish line ───────────────────────────────────────────────
 
 #[test]
-#[ignore = "finding 239: finish says nothing about the untracked generated files (0.4.7 item 6, Amis)"]
 fn f239_finish_names_the_untracked_generated_files_once_with_the_git_add_line() {
     let p = Project::new("finish");
     p.ok(None, &["init", "-y"]);

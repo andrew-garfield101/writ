@@ -69,6 +69,24 @@ macro_rules! paths_note {
 
 pub const PATHS_NOTE: &str = paths_note!();
 
+/// Findings 237, 239 and 253: the files `writ init` generates (a path, or a
+/// directory and everything under it). They are the user's to commit.
+pub const GENERATED_PATHS: [&str; 6] = [
+    ".claude",
+    "CLAUDE.md",
+    "AGENTS.md",
+    ".mcp.json",
+    ".gitignore",
+    ".writignore",
+];
+
+/// True when `path` is one of [`GENERATED_PATHS`] or under one.
+pub fn is_generated(path: &str) -> bool {
+    GENERATED_PATHS
+        .iter()
+        .any(|g| path == *g || path.strip_prefix(g).is_some_and(|r| r.starts_with('/')))
+}
+
 /// Finding 234 (CC ruling): what `writ seal` does with `--spec` and
 /// without `--paths`, in the code's own terms (`cmd_seal`'s spec
 /// resolution, `seal_scope`). The one text every seal surface carries:

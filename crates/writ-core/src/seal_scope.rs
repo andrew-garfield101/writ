@@ -17,7 +17,7 @@
 
 use std::collections::HashSet;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Which kind of seal the scope is computed for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,6 +95,16 @@ pub struct StuckFile {
     /// The committed spec whose seal is the newest for the path.
     pub spec_id: String,
     pub seal_id: String,
+}
+
+/// Finding 253: a file whose sealed content is in git's changes but no
+/// spec ever recorded it (a person's seal with no spec): no finish commits
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpeclessFile {
+    pub path: String,
+    /// The seal with no spec that recorded the content, when found.
+    pub seal_id: Option<String>,
 }
 
 /// Result of classifying the pending files for one seal.

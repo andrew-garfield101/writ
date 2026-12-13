@@ -146,6 +146,10 @@ pub struct Repository {
     survival_checks_off_by_config: bool,
 }
 
+/// Finding 253: seals read back along the HEAD chain to name the seal with
+/// no spec behind a file (the file is reported either way).
+const SPECLESS_WALK: usize = 200;
+
 /// `event_type` of a seal-time refusal record (finding 76).
 pub const EVENT_SEAL_REFUSED: &str = "seal_refused";
 
@@ -2343,6 +2347,112 @@ impl Repository {
         Ok(out)
     }
 
+    /// Finding 253: files whose sealed content (the index, and the file on
+    /// disk) differs from git HEAD while no spec seal ever recorded that
+    /// content: a seal with no
+    /// spec put it there, and no finish commits it. The generated files
+    /// (`template::GENERATED_PATHS`) are left to git, and a path git
+    /// ignores and does not hold is left out (finding 80). Spec seals are
+    /// read newest first and only until every candidate is resolved, so
+    /// the common case (sealed spec work not yet finished) stops early.
+    /// Empty without git. Read only (the git oid memo is advisory).
+    pub fn specless_files(&self) -> WritResult<Vec<seal_scope::SpeclessFile>> {
+        let index = self.load_index()?;
+        let wanted: Vec<(String, String)> = index
+            .entries
+            .iter()
+            .filter(|(p, _)| !crate::template::is_generated(p))
+            .map(|(p, e)| (p.clone(), e.hash.clone()))
+            .collect();
+        let (same, absent) = match self.git_head_same(&wanted) {
+            Ok(r) => r,
+            Err(_) => return Ok(Vec::new()),
+        };
+        let mut open: HashMap<String, String> = wanted
+            .into_iter()
+            .filter(|(p, _)| !same.contains(p))
+            .collect();
+        if open.is_empty() {
+            return Ok(Vec::new());
+        }
+        let absent_open: Vec<String> = open
+            .keys()
+            .filter(|p| absent.contains(*p))
+            .cloned()
+            .collect();
+        for p in self.git_ignored(&absent_open) {
+            open.remove(&p);
+        }
+        // In git's changes as sealed: the file on disk is the sealed content
+        // (a file edited since, or moved on in git by hand, is not this).
+        open.retain(|p, h| {
+            std::fs::read(self.root.join(p))
+                .map(|b| crate::hash::hash_bytes(&b) == *h)
+                .unwrap_or(false)
+        });
+        if open.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut specs = self.list_specs()?;
+        specs.sort_by_key(|s| std::cmp::Reverse(s.last_activity.max(s.updated_at)));
+        'specs: for spec in &specs {
+            for id in spec.sealed_by.iter().rev() {
+                if open.is_empty() {
+                    break 'specs;
+                }
+                let Ok(seal) = self.load_seal(id) else {
+                    continue;
+                };
+                for c in &seal.changes {
+                    if open
+                        .get(&c.path)
+                        .is_some_and(|h| c.new_hash.as_ref() == Some(h))
+                    {
+                        open.remove(&c.path);
+                    }
+                }
+            }
+        }
+        if open.is_empty() {
+            return Ok(Vec::new());
+        }
+        // The seal with no spec that recorded each, from the HEAD chain.
+        let mut found: HashMap<String, String> = HashMap::new();
+        let mut current = self.read_head()?;
+        let mut walked = 0;
+        while let Some(id) = current {
+            if walked >= SPECLESS_WALK || found.len() == open.len() {
+                break;
+            }
+            walked += 1;
+            let Ok(seal) = self.load_seal(&id) else {
+                break;
+            };
+            if seal.spec_id.is_none() {
+                for c in &seal.changes {
+                    if open
+                        .get(&c.path)
+                        .is_some_and(|h| c.new_hash.as_ref() == Some(h))
+                    {
+                        found
+                            .entry(c.path.clone())
+                            .or_insert_with(|| seal.id.clone());
+                    }
+                }
+            }
+            current = seal.parent.clone();
+        }
+        let mut out: Vec<seal_scope::SpeclessFile> = open
+            .into_keys()
+            .map(|path| seal_scope::SpeclessFile {
+                seal_id: found.get(&path).cloned(),
+                path,
+            })
+            .collect();
+        out.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(out)
+    }
+
     /// Finding 74: list stuck files as pending `Modified` entries (content
     /// unchanged, hash from the index) so the seal paths can take them.
     /// Best-effort: a store or git error leaves the state as computed.
@@ -3525,6 +3635,9 @@ impl Repository {
             }
             untracked_changes.sort();
         }
+        // Finding 253: a seal with no spec is never silent.
+        let specless = self.specless_files().unwrap_or_default();
+        total_files_changed += specless.len();
 
         Ok(StatusOutput {
             doctor: None,
@@ -3543,6 +3656,7 @@ impl Repository {
             stale_specs: stale,
             commit_mode,
             untracked_changes,
+            specless,
         })
     }
 
@@ -8780,6 +8894,26 @@ impl Repository {
                 .any(|p| !working_state.changes.iter().any(|f| &f.path == p))
         {
             self.add_stuck_files(&mut working_state, &index);
+        }
+        // Finding 253: a named path whose content a seal with no spec holds
+        // is pending for this seal, so a spec can take it (doctor's fix).
+        if named
+            .iter()
+            .any(|p| !working_state.changes.iter().any(|f| &f.path == p))
+        {
+            if let Ok(specless) = self.specless_files() {
+                for f in specless {
+                    if named.contains(&f.path)
+                        && !working_state.changes.iter().any(|c| c.path == f.path)
+                    {
+                        working_state.changes.push(state::FileState {
+                            hash: index.get_hash(&f.path).map(String::from),
+                            path: f.path,
+                            status: FileStatus::Modified,
+                        });
+                    }
+                }
+            }
         }
         // Finding 111: a path named with --paths that an earlier seal holds
         // and that is gone from disk is a deletion to record, even when the

@@ -198,13 +198,28 @@ EXPECTED_IGNORED = {
     # Sprint 8 (0.4.5), assertions before the code (Bri, harness-0-4-5); remove each as it lands.
     # Sprint 11 (0.4.7) item 15, finding 249 (finish_249.rs, Bri); remove when item 15 lands.
     "f249_finish_commits_the_done_specs_sealed_content_and_says_so_in_one_line",  # 249
-    # Sprint 11 (0.4.7) item 6, findings 237, 239 (finish_generated_237.rs, Bri, assert-237-239); remove when item 6 lands.
-    "f237_init_ends_with_one_line_saying_the_generated_files_are_yours_to_commit",  # 237
-    "f239_finish_names_the_untracked_generated_files_once_with_the_git_add_line",  # 239
-    # Sprint 11 (0.4.7) item 17, finding 253 (specless_253.rs, Bri, assert-253); remove when item 17 lands.
-    "f253_status_counts_the_file_and_names_the_seal_as_having_no_spec",  # 253
-    "f253_doctor_reports_the_path_left_out_because_it_was_sealed_with_no_spec",  # 253
-    "f253_finish_lists_the_path_with_the_reason_and_does_not_say_nothing_to_commit",  # 253
+    # Sprint 11 (0.4.7) item 7, finding 236 (status_tty_236.rs, Bri, assert-236); remove when item 7 lands.
+    "f236_status_at_a_tty_prints_the_human_first_screen",  # 236 i
+    "f236_log_does_not_show_a_completed_specs_seal_as_in_progress_without_saying_when",  # 236 iii
+    # Sprint 11 (0.4.7) item 10, findings 226, 227 (refusal_spec_226.rs, Bri, assert-226-227); remove when item 10 lands.
+    "f226_hook_foreign_refusal_records_own_spec_and_protected_specs",  # 226
+    "f226_hand_foreign_refusal_records_own_spec_and_protected_specs",  # 226
+    "f226_receipt_says_on_own_spec_would_drop_lines_of_protected_specs",  # 226
+    "f226_own_line_refusal_lists_its_own_spec_as_protected",  # 226
+    "f226_old_record_without_the_fields_says_spec_meaning_not_recorded",  # 226
+    "f227_cli_seal_names_the_unreadable_record_and_its_error",  # 227
+    # Sprint 11 (0.4.7) item 18, finding 255 (finish_stages_255.rs, Bri, assert-255); remove when item 18 lands.
+    "f255_a_gitignore_git_has_committed_is_not_pending_or_offered",  # 255
+    "f255_dry_run_list_equals_the_files_finish_commits",  # 255
+    "f255_nothing_to_stage_is_nothing_to_commit_and_head_does_not_move",  # 255
+    "f255_subject_file_count_equals_the_files_in_the_commit",  # 255
+    # Sprint 11 (0.4.7) item 8, finding 233 (hook_resolver_233.rs, Bri, assert-233); remove when item 8 lands.
+    "f233_settings_from_path_a_seal_the_first_edit_with_writ_only_at_path_b",  # 233
+    "f233_every_hook_command_is_one_resolver_line_in_the_ruled_order",  # 233
+    "f233_with_no_writ_found_the_hook_exits_0_with_one_stderr_line",  # 233
+    "f233_writ_bin_wins_over_a_writ_on_path",  # 233
+    "f233_doctor_reads_the_resolver_form_as_current",  # 233
+    "f233_a_rerun_of_init_rewrites_an_old_pinned_command_to_the_resolver",  # 233
 }
 # Gate checks waiting on an implementation: reported, not failed, and a
 # problem once they pass (remove the entry then), like EXPECTED_IGNORED.

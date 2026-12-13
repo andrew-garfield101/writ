@@ -100,6 +100,14 @@ jobs:
           manylinux: auto
           docker-options: ${{ matrix.docker-options || '' }}
 
+      # Finding 256: every file in a wheel's .data/scripts is installed as a
+      # command; 0.4.6 shipped a .gitkeep there. Reads the zip only (no build),
+      # seconds per target. PYTHON is setup-python's interpreter: Git Bash on the
+      # Windows runner has `python`, not `python3`.
+      - name: Wheel holds only the writ binary in .data/
+        shell: bash
+        run: PYTHON="$(command -v python)" bench/release_checks/wheel_scripts.sh dist
+
       - name: Upload wheel artifact
         uses: actions/upload-artifact@v7
         with:
@@ -119,6 +127,21 @@ jobs:
         with:
           command: sdist
           args: --out dist -m crates/writ-py/Cargo.toml
+
+      # Finding 258: the 0.4.6 sdist could not be built ("No such data
+      # directory"). Build it here the way a user without a prebuilt wheel does,
+      # in a clean venv, install it and import writ._native, before it can reach
+      # PyPI. Compiles writ-py once (a few minutes); needs the pinned toolchain.
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      - name: Install Rust toolchain (from rust-toolchain.toml)
+        run: rustup toolchain install --no-self-update && rustc --version
+
+      - name: sdist builds, installs and imports (pip wheel, clean venv)
+        shell: bash
+        run: PYTHON="$(command -v python)" bench/release_checks/wheel_scripts.sh dist "$RUNNER_TEMP/sdist-check"
 
       - name: Upload sdist artifact
         uses: actions/upload-artifact@v7

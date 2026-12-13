@@ -7,17 +7,17 @@
 //! shows the same first screen as `writ context --format human`; `writ
 //! status | cat` is unchanged.
 //!
-//! Readings (Bri, for CC):
+//! Rulings (CC, 2026-12-13, on Bri's readings):
 //! - "Configured" follows `writ context`'s own tty rule (main.rs: no
 //!   explicit `--format` and stdout a terminal gives human): an explicit
 //!   `--format` or `WRIT_FORMAT` wins at a tty. `writ init` writes
 //!   `[output] format = "toon"` into every project's config.toml, so if the
 //!   project config counted as configured, `writ status` at a tty would stay
 //!   TOON on every initialized repository and the fix would never show.
-//! - "The same first screen as `writ context --format human`": the tty
-//!   output is accepted if its first screen equals either `writ context
-//!   --format human` or `writ status --format human` (header line, colour
-//!   codes and blank lines aside). CC rules which; the test then narrows.
+//!   That config value is a default for piped output, not a choice.
+//! - The first screen (CC ruling, 2026-12-13) is `writ status --format
+//!   human`'s, the "── writ status ──" layout, compared after its header
+//!   line, colour codes and blank lines.
 //!
 //! 236 iii (checked on da3afd7, real): after `writ spec done`, `writ log`
 //! prints "status:  InProgress" for the spec's seal while `writ status`
@@ -222,14 +222,11 @@ fn f236_status_at_a_tty_prints_the_human_first_screen() {
         plain(&tty)
     );
     let shown = first_screen(&tty);
-    let context = first_screen(&p.writ_tty(&["context", "--format", "human"], &[]));
     let status_human = first_screen(&p.writ_tty(&["status", "--format", "human"], &[]));
-    assert!(
-        shown == context || shown == status_human,
-        "236 i: the first screen is the human one:\n--- tty status\n{}\n--- context --format human\n{}\n--- status --format human\n{}",
+    assert_eq!(
         shown.join("\n"),
-        context.join("\n"),
-        status_human.join("\n")
+        status_human.join("\n"),
+        "236 i: the first screen is `writ status --format human`'s"
     );
 }
 

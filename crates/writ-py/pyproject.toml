@@ -29,6 +29,16 @@ features = ["pyo3/extension-module"]
 python-source = "python"
 module-name = "writ._native"
 data = "writ.data"
+# Finding 256: the .gitkeep keeps writ.data/ in git and the sdist (maturin fails
+# with "No such data directory" without it), but in a wheel every file under
+# .data/scripts is installed as a command, so pipx and uv put a .gitkeep on PATH.
+# Wheels carry only the writ binary release.yml places there.
+exclude = [{ path = "writ.data/scripts/.gitkeep", format = "wheel" }]
+# Finding 258: the sdist puts pyproject.toml at its root but keeps this directory
+# at crates/writ-py/writ.data, so `data` pointed nowhere and every build from the
+# sdist failed ("No such data directory"). This copies the .gitkeep to the sdist
+# root, where its pyproject's `data = "writ.data"` resolves.
+include = [{ path = "writ.data/scripts/.gitkeep", format = "sdist" }]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

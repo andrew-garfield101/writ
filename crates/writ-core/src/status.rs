@@ -35,6 +35,10 @@ pub struct StatusOutput {
     /// seal chain. These are on disk but have no writ attribution.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub untracked_changes: Vec<String>,
+    /// Finding 253: files a seal with no spec holds that differ from git
+    /// HEAD; counted in `total_files_changed`, and no finish commits them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub specless: Vec<crate::seal_scope::SpeclessFile>,
 }
 
 /// Summary of agent counts by activity state.
@@ -96,6 +100,7 @@ mod tests {
             stale_specs: vec![],
             commit_mode: "user".into(),
             untracked_changes: vec![],
+            specless: vec![],
         };
         let json = serde_json::to_string(&status).unwrap();
         assert!(json.contains("test-project"));
@@ -164,6 +169,7 @@ mod tests {
             stale_specs: vec![],
             commit_mode: "propose".into(),
             untracked_changes: vec![],
+            specless: vec![],
         };
         let json = serde_json::to_string_pretty(&status).unwrap();
         let parsed: StatusOutput = serde_json::from_str(&json).unwrap();

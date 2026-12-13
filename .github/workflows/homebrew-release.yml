@@ -27,7 +27,8 @@ jobs:
   update-tap:
     name: Update Homebrew formula
     runs-on: ubuntu-24.04
-    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+    # Only a Release run from a tag push publishes; a dispatched dry run does not.
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push') }}
     steps:
       - uses: actions/checkout@v5
 

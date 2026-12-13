@@ -3,6 +3,9 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  # Dry run: builds the 5 CLIs, 5 wheels and the sdist with their checks;
+  # publishes nothing (PyPI and the GitHub Release run only on a tag push).
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -153,6 +156,7 @@ jobs:
   # ── Publish to PyPI ───────────────────────────────────────────────────
   publish-pypi:
     name: Publish to PyPI
+    if: github.event_name == 'push'
     needs: [build-wheels, build-sdist]
     runs-on: ubuntu-24.04
     environment:
@@ -253,6 +257,7 @@ jobs:
   # ── Create GitHub Release ─────────────────────────────────────────────
   github-release:
     name: GitHub Release
+    if: github.event_name == 'push'
     needs: [build-cli, publish-pypi]
     runs-on: ubuntu-24.04
     steps:

@@ -36,7 +36,7 @@ w spec done sb --agent agent-b --no-seal > /dev/null 2>&1
 objects() { find .writ/objects -type f | wc -l | tr -d ' '; }
 notices() { if [ -f .writ/stale_rewrite_notices.json ]; then shasum -a 256 .writ/stale_rewrite_notices.json | cut -c1-64; else echo absent; fi; }
 store() {  # every store file except doctor's own caches, security events and version.toml's open stamp (finding 34)
-  find .writ -type f ! -name survival_cache.json ! -name doctor_cache.json ! -name version.toml ! -path '*/security/*' -exec shasum -a 256 {} + | sort -k2
+  find .writ -type f ! -name survival_cache.json ! -name survival_anchor.json ! -name doctor_cache.json ! -name version.toml ! -path '*/security/*' -exec shasum -a 256 {} + | sort -k2
   grep -v '^last_opened_at' .writ/version.toml | shasum -a 256
 }
 o1=$(objects); n1=$(notices); store > "$D/store.before"

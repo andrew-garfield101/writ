@@ -218,6 +218,19 @@ EXPECTED_IGNORED = {
     "f233_writ_bin_wins_over_a_writ_on_path",  # 233
     "f233_doctor_reads_the_resolver_form_as_current",  # 233
     "f233_a_rerun_of_init_rewrites_an_old_pinned_command_to_the_resolver",  # 233
+    # Sprint 11 (0.4.7) item 11, finding 260 (survival_260.rs, Bri, assert-260); remove when item 11 lands.
+    "f260_a_hand_commit_dropping_sealed_lines_reads_red_on_the_incremental_run",  # 260
+    "f260_a_hand_commit_dropping_sealed_lines_with_no_new_seal_reads_red_too",  # 260
+    "f260_the_run_kind_is_reported_cached_incremental_and_full",  # 260
+    "f260_full_run_forced_when_the_anchor_is_from_another_writ_version",  # 260
+    "f260_full_run_forced_when_the_ignore_files_change",  # 260
+    "f260_full_run_forced_when_accepted_removals_change",  # 260
+    "f260_full_run_forced_when_a_committed_spec_is_uncommitted_again",  # 260
+    "f260_full_run_forced_when_there_is_no_git_head",  # 260
+    "f260_a_removed_cache_with_the_anchor_kept_forces_a_full_run",  # 260
+    "f260_full_run_forced_when_a_seal_the_anchor_saw_is_gcd",  # 260
+    "f260_the_anchor_is_written_only_by_a_green_run_with_no_notes",  # 260
+    "f260_the_incremental_run_reads_the_anchor_file",  # 260
 }
 # Gate checks waiting on an implementation: reported, not failed, and a
 # problem once they pass (remove the entry then), like EXPECTED_IGNORED.

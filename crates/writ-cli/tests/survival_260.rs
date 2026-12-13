@@ -1,0 +1,541 @@
+//! Finding 260 (Haris, 0.4.7 item 11): the incremental survival run said "none lost" when
+//! lines were lost. A committed spec not sealed since the last green run was never audited
+//! again when HEAD moved (a hand commit, a pull, a merge). Haris's I4 at this repository's
+//! size: 300 lines cut from repo.rs by `git commit --no-verify`; the incremental run said
+//! green, 0 lost; the full run said 10 lost, 7 red findings.
+//!
+//! Design (evidence/0.4.7-survival/design.md, with CC's adjustments of 2026-12-13): an
+//! anchor in `.writ/survival_anchor.json` (its own file, never read by the fast tier),
+//! written only by a run that is green with no notes. An incremental run audits in full the
+//! open specs, the specs of seals the anchor lacks, newly committed or noted specs, and the
+//! committed specs on paths whose HEAD blob changed and lost a line the verdict relied on.
+//! A full run is forced when there is no anchor, the writ version differs, the ignore files
+//! or the accepted removals changed, a seal the anchor saw is gone (gc), a spec it saw
+//! committed is uncommitted again, or there is no git HEAD.
+//!
+//! Assertions written before the code (retro rule 1); failing tests are `#[ignore]`d with
+//! 260. The doctor output says nothing today about which kind of survival run it made, so
+//! these tests name the field the output needs (Bri's proposal, for CC and Haris):
+//! `survival_run: {"kind": "full" | "incremental" | "cached", "reason": "<why full>"}` in
+//! `writ doctor --survival --format json`.
+//!
+//! Not covered: a seal whose timestamp is before the anchor's newest (clock skew; a seal's
+//! timestamp cannot be set from outside without breaking its signature). The anchor's
+//! format is Haris's; only its file name and when it exists are asserted.
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, SystemTime};
+
+use serde_json::Value;
+
+const CACHE: &str = ".writ/survival_cache.json";
+const ANCHOR: &str = ".writ/survival_anchor.json";
+
+struct Project {
+    root: PathBuf,
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        if std::env::var_os("WRIT_KEEP_FIXTURES").is_none() {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+}
+
+fn text(o: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    )
+}
+
+fn lines(n: usize) -> String {
+    (1..=n).map(|i| format!("line {i}\n")).collect()
+}
+
+impl Project {
+    fn new(tag: &str) -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root =
+            std::env::temp_dir().join(format!("writ-s260-{tag}-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let p = Self { root };
+        p.git(&["init", "-q", "-b", "main"]);
+        p.git(&["config", "user.name", "fixture"]);
+        p.git(&["config", "user.email", "fixture@example.invalid"]);
+        p.write("f.txt", &lines(40));
+        p.git(&["add", "-A"]);
+        p.git(&["commit", "-q", "-m", "fixture"]);
+        p.ok("human", &["init", "-y", "--bare"]);
+        p.git(&["add", "-A"]);
+        p.git(&["commit", "-q", "--no-verify", "-m", "writ init"]);
+        p
+    }
+
+    fn path(&self, rel: &str) -> PathBuf {
+        self.root.join(rel)
+    }
+
+    fn write(&self, rel: &str, content: &str) {
+        fs::write(self.path(rel), content).unwrap();
+    }
+
+    fn read(&self, rel: &str) -> String {
+        fs::read_to_string(self.path(rel)).unwrap_or_default()
+    }
+
+    fn git(&self, args: &[&str]) {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&self.root)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", text(&out));
+    }
+
+    fn writ(&self, agent: &str, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_writ"))
+            .args(args)
+            .current_dir(&self.root)
+            .env("WRIT_AGENT_ID", agent)
+            .env_remove("WRIT_FORMAT")
+            .env_remove("CLAUDECODE")
+            .env_remove("CLAUDE_CODE_SESSION_ID")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    }
+
+    fn ok(&self, agent: &str, args: &[&str]) -> String {
+        let out = self.writ(agent, args);
+        assert!(
+            out.status.success(),
+            "writ {args:?} as {agent}:\n{}",
+            text(&out)
+        );
+        text(&out)
+    }
+
+    /// `agent` opens and claims `spec` (once) and seals `rel` as it is on disk.
+    fn seal(&self, agent: &str, spec: &str, rel: &str, extra: &[&str]) {
+        if !self.path(&format!(".writ/specs/{spec}.json")).exists() {
+            self.ok(
+                agent,
+                &["spec", "add", "--id", spec, "--title", spec, "--claim"],
+            );
+        }
+        let mut args = vec![
+            "seal", "-s", "work", "--agent", agent, "--spec", spec, "--paths", rel,
+        ];
+        args.extend_from_slice(extra);
+        self.ok(agent, &args);
+    }
+
+    /// `writ doctor --survival --format json`, as a person.
+    fn survival(&self) -> Value {
+        let out = self.writ("human", &["doctor", "--survival", "--format", "json"]);
+        serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|e| panic!("doctor --survival is not JSON ({e}):\n{}", text(&out)))
+    }
+
+    /// The full run: cache and anchor removed first.
+    fn survival_full(&self) -> Value {
+        let _ = fs::remove_file(self.path(CACHE));
+        let _ = fs::remove_file(self.path(ANCHOR));
+        self.survival()
+    }
+
+    fn pause(&self) {
+        // Seals, commits and the cache key are timestamped; keep each step distinct.
+        std::thread::sleep(Duration::from_millis(1100));
+    }
+}
+
+/// The survival verdict: lost count, green, and the survival findings.
+#[derive(Debug, PartialEq)]
+struct Verdict {
+    lost: usize,
+    green: bool,
+    findings: Vec<(String, String, String)>,
+}
+
+fn verdict(v: &Value) -> Verdict {
+    let s = v["survival"].as_str().unwrap_or_default();
+    let lost = s
+        .split("survival red: ")
+        .nth(1)
+        .and_then(|r| r.split(' ').next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0);
+    let mut findings: Vec<(String, String, String)> = v["findings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|f| f["check"] == "survival")
+        .map(|f| {
+            (
+                f["check"].as_str().unwrap_or_default().to_string(),
+                f["severity"].as_str().unwrap_or_default().to_string(),
+                f["message"].as_str().unwrap_or_default().to_string(),
+            )
+        })
+        .collect();
+    findings.sort();
+    Verdict {
+        lost,
+        green: s.contains("survival green"),
+        findings,
+    }
+}
+
+fn run_kind(v: &Value) -> (String, String) {
+    (
+        v["survival_run"]["kind"]
+            .as_str()
+            .unwrap_or("<no survival_run.kind in doctor --survival --format json>")
+            .to_string(),
+        v["survival_run"]["reason"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string(),
+    )
+}
+
+/// Haris's G2 fixture, small: alpha's spec `sa` adds a line to f.txt and is finished
+/// (committed); bob's spec `mid` is open with one seal; then a green survival run.
+fn committed_and_open(tag: &str) -> Project {
+    let p = Project::new(tag);
+    p.write(
+        "f.txt",
+        &lines(40).replace("line 20\n", "line 20\nalpha owns this line\n"),
+    );
+    p.seal("alpha", "sa", "f.txt", &[]);
+    p.ok(
+        "alpha",
+        &["spec", "done", "sa", "--agent", "alpha", "-s", "done"],
+    );
+    p.ok("human", &["finish", "-y"]);
+    p.pause();
+    p.write("mid.txt", "bob\n");
+    p.seal("bob", "mid", "mid.txt", &[]);
+    let first = p.survival();
+    assert!(
+        verdict(&first).green,
+        "fixture: the first run is green: {}",
+        first["survival"]
+    );
+    p.pause();
+    p
+}
+
+/// A hand commit (`--no-verify`) that drops alpha's committed line.
+fn drop_committed_line(p: &Project) {
+    p.write(
+        "f.txt",
+        &p.read("f.txt").replace("alpha owns this line\n", ""),
+    );
+    p.git(&[
+        "commit",
+        "-q",
+        "-am",
+        "drop a line outside writ",
+        "--no-verify",
+    ]);
+}
+
+// ── (a) the I4 shape: the headline test ────────────────────────────────
+
+#[test]
+#[ignore = "finding 260: incremental survival says green when a hand commit drops committed lines (0.4.7 item 11, Haris)"]
+fn f260_a_hand_commit_dropping_sealed_lines_reads_red_on_the_incremental_run() {
+    let p = committed_and_open("i4");
+    drop_committed_line(&p);
+    p.write("later.txt", "carol\n");
+    p.seal("carol", "later", "later.txt", &[]);
+    let warm = verdict(&p.survival());
+    let cold = verdict(&p.survival_full());
+    assert!(
+        cold.lost >= 1 && !cold.green,
+        "fixture: the full run is red: {cold:?}"
+    );
+    assert_eq!(
+        warm, cold,
+        "260: the incremental run reports the same lost count and findings as the full run"
+    );
+}
+
+#[test]
+#[ignore = "finding 260: incremental survival says green when HEAD alone moved and dropped committed lines (0.4.7 item 11, Haris)"]
+fn f260_a_hand_commit_dropping_sealed_lines_with_no_new_seal_reads_red_too() {
+    let p = committed_and_open("i4-head-only");
+    drop_committed_line(&p);
+    let warm = verdict(&p.survival());
+    let cold = verdict(&p.survival_full());
+    assert!(cold.lost >= 1, "fixture: the full run is red: {cold:?}");
+    assert_eq!(warm, cold, "260: HEAD moved with no seal; same verdict");
+}
+
+// ── (b) I1 to I3: incremental equals full (guards, hold today) ─────────
+
+#[test]
+fn g260_i1_one_seal_of_a_small_file_incremental_equals_full() {
+    let p = committed_and_open("i1");
+    p.write("small.txt", "one\n");
+    p.seal("bob", "mid", "small.txt", &[]);
+    let warm = verdict(&p.survival());
+    assert_eq!(warm, verdict(&p.survival_full()), "I1");
+    assert!(warm.green, "{warm:?}");
+}
+
+#[test]
+fn g260_i2_one_seal_of_a_large_file_incremental_equals_full() {
+    let p = committed_and_open("i2");
+    p.write("large.txt", &lines(5000));
+    p.seal("bob", "mid", "large.txt", &[]);
+    let warm = verdict(&p.survival());
+    assert_eq!(warm, verdict(&p.survival_full()), "I2");
+    assert!(warm.green, "{warm:?}");
+}
+
+#[test]
+fn g260_i3_head_moved_by_one_added_line_incremental_equals_full() {
+    let p = committed_and_open("i3");
+    p.write("f.txt", &format!("{}line 41\n", p.read("f.txt")));
+    p.git(&["commit", "-q", "-am", "one line by hand", "--no-verify"]);
+    let warm = verdict(&p.survival());
+    assert_eq!(warm, verdict(&p.survival_full()), "I3");
+    assert!(warm.green, "{warm:?}");
+}
+
+// ── (c) the run kind, and every condition that forces a full run ───────
+
+#[test]
+#[ignore = "finding 260: doctor --survival does not say which kind of run it made (0.4.7 item 11, Haris)"]
+fn f260_the_run_kind_is_reported_cached_incremental_and_full() {
+    let p = committed_and_open("kinds");
+    let (kind, _) = run_kind(&p.survival());
+    assert_eq!(kind, "cached", "260: nothing changed since the green run");
+    p.write("small.txt", "one\n");
+    p.seal("bob", "mid", "small.txt", &[]);
+    let (kind, _) = run_kind(&p.survival());
+    assert_eq!(kind, "incremental", "260: one new seal");
+    let (kind, reason) = run_kind(&p.survival_full());
+    assert_eq!(kind, "full", "260: no cache and no anchor");
+    assert!(!reason.is_empty(), "260: a full run says why");
+}
+
+/// After the fixture's green run, `change` makes the state one the anchor cannot vouch
+/// for; the next run must be a full one, with a reason.
+fn assert_forces_full(tag: &str, what: &str, change: impl Fn(&Project)) {
+    let p = committed_and_open(tag);
+    change(&p);
+    let v = p.survival();
+    let (kind, reason) = run_kind(&v);
+    assert_eq!(
+        kind, "full",
+        "260: {what} forces a full run: {}",
+        v["survival"]
+    );
+    assert!(!reason.is_empty(), "260: the full run says why ({what})");
+}
+
+#[test]
+#[ignore = "finding 260: no anchor, no forced full run on a version change (0.4.7 item 11, Haris)"]
+fn f260_full_run_forced_when_the_anchor_is_from_another_writ_version() {
+    assert_forces_full("version", "an anchor from another writ version", |p| {
+        for f in [CACHE, ANCHOR] {
+            if let Ok(t) = fs::read_to_string(p.path(f)) {
+                if let Ok(mut v) = serde_json::from_str::<Value>(&t) {
+                    if v.get("version").is_some() {
+                        v["version"] = Value::from("0.0.1");
+                        fs::write(p.path(f), v.to_string()).unwrap();
+                    }
+                }
+            }
+        }
+    });
+}
+
+#[test]
+#[ignore = "finding 260: no anchor, no forced full run on an ignore file change (0.4.7 item 11, Haris)"]
+fn f260_full_run_forced_when_the_ignore_files_change() {
+    assert_forces_full("ignore", "a changed .writignore", |p| {
+        let w = p.read(".writignore");
+        p.write(".writignore", &format!("{w}*.tmp\n"));
+    });
+}
+
+#[test]
+#[ignore = "finding 260: no anchor, no forced full run when accepted removals change (0.4.7 item 11, Haris)"]
+fn f260_full_run_forced_when_accepted_removals_change() {
+    assert_forces_full("removals", "a seal with --allow-removals", |p| {
+        // carol drops bob's sealed line on purpose: an accepted removal.
+        p.write("mid.txt", "carol\n");
+        p.seal("carol", "cut", "mid.txt", &["--allow-removals", "mid.txt"]);
+    });
+}
+
+#[test]
+#[ignore = "finding 260: no anchor, no forced full run when a seal it saw is gone (0.4.7 item 11, Haris)"]
+fn f260_full_run_forced_when_a_seal_the_anchor_saw_is_gcd() {
+    assert_forces_full("gc", "a gc that removed a committed spec's seals", |p| {
+        let before = fs::read_dir(p.path(".writ/seals")).unwrap().count();
+        p.ok(
+            "human",
+            &["gc", "run", "--committed", "--keep-days", "0", "--yes"],
+        );
+        let after = fs::read_dir(p.path(".writ/seals")).unwrap().count();
+        assert!(
+            after < before,
+            "fixture: gc removed a seal ({before} to {after})"
+        );
+    });
+}
+
+#[test]
+#[ignore = "finding 260: no anchor, no forced full run when a committed spec is reopened (0.4.7 item 11, Haris)"]
+fn f260_full_run_forced_when_a_committed_spec_is_uncommitted_again() {
+    // No command uncommits a committed spec (`spec reopen` refuses one), so the record is
+    // set back by hand: the state a restored backup or a rewritten history leaves.
+    assert_forces_full("reopen", "a committed spec uncommitted again", |p| {
+        let f = ".writ/specs/sa.json";
+        let mut v: Value = serde_json::from_str(&p.read(f)).unwrap();
+        v["commit_state"] = Value::from("uncommitted");
+        v["commit_hash"] = Value::Null;
+        v["committed_at"] = Value::Null;
+        p.write(f, &serde_json::to_string_pretty(&v).unwrap());
+    });
+}
+
+#[test]
+#[ignore = "finding 260: no anchor, no forced full run without git HEAD (0.4.7 item 11, Haris)"]
+fn f260_full_run_forced_when_there_is_no_git_head() {
+    assert_forces_full("nogit", "no git HEAD", |p| {
+        fs::rename(p.path(".git"), p.path(".git-away")).unwrap();
+    });
+}
+
+/// The anchor counts only while survival_cache.json's `anchor_key` matches the anchor
+/// file's BLAKE3 (CC, 2026-12-13), so deleting the cache with the anchor kept still forces
+/// a full run: one new seal after that audits every spec.
+#[test]
+#[ignore = "finding 260: no anchor, no anchor_key in the cache yet (0.4.7 item 11, Haris)"]
+fn f260_a_removed_cache_with_the_anchor_kept_forces_a_full_run() {
+    let p = committed_and_open("cache-gone");
+    let _ = fs::remove_file(p.path(CACHE));
+    p.write("small.txt", "one\n");
+    p.seal("bob", "mid", "small.txt", &[]);
+    let (kind, reason) = run_kind(&p.survival());
+    assert_eq!(
+        kind, "full",
+        "260: the cache is gone, so the anchor does not count"
+    );
+    assert!(!reason.is_empty(), "260: the full run says why");
+    let cache: Value = serde_json::from_str(&p.read(CACHE)).unwrap_or(Value::Null);
+    assert_eq!(
+        cache["specs_audited"], 2,
+        "260: every spec with seals was audited (sa and mid): {}",
+        cache["specs_audited"]
+    );
+}
+
+// ── (d) the anchor is written only by a green run with no notes ────────
+
+#[test]
+#[ignore = "finding 260: no survival anchor file yet (0.4.7 item 11, Haris)"]
+fn f260_the_anchor_is_written_only_by_a_green_run_with_no_notes() {
+    // Green, no notes: written.
+    let p = committed_and_open("anchor");
+    assert!(
+        p.path(ANCHOR).exists(),
+        "260: a green run with no notes writes {ANCHOR}"
+    );
+    // Red: not written.
+    drop_committed_line(&p);
+    let red = verdict(&p.survival_full());
+    assert!(!red.green, "fixture: red: {red:?}");
+    assert!(!p.path(ANCHOR).exists(), "260: a red run writes no anchor");
+    // Green with a note (a sealed file git now ignores): not written.
+    let q = Project::new("anchor-notes");
+    q.write("gen.txt", "generated\n");
+    q.seal("dana", "gen", "gen.txt", &[]);
+    q.write(".gitignore", "gen.txt\n");
+    let v = q.survival_full();
+    let notes = v["findings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|f| f["check"] == "survival" && f["severity"] == "yellow")
+        .count();
+    assert!(
+        verdict(&v).green && notes >= 1,
+        "fixture: green with a note: {} {:?}",
+        v["survival"],
+        v["findings"]
+    );
+    assert!(
+        !q.path(ANCHOR).exists(),
+        "260: a green run with notes writes no anchor"
+    );
+}
+
+// ── (e) the fast tier never reads the anchor ───────────────────────────
+
+/// Sets `rel`'s access time to 2020 (it must exist).
+fn age_atime(p: &Project, rel: &str) {
+    let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_577_836_800);
+    let f = fs::File::options().write(true).open(p.path(rel)).unwrap();
+    f.set_times(fs::FileTimes::new().set_accessed(old)).unwrap();
+}
+
+fn atime(p: &Project, rel: &str) -> SystemTime {
+    fs::metadata(p.path(rel)).unwrap().accessed().unwrap()
+}
+
+/// Guard (holds on f8ddd01, where the file never exists, so the fixture writes a stand
+/// in): plain `writ doctor` never opens the anchor. Method: the file's access time (APFS
+/// updates it on a read when it is older than the modification time; checked by reading
+/// it with `cat` at the end), not timing.
+#[test]
+fn g260_the_fast_tier_never_reads_the_anchor_file() {
+    let p = committed_and_open("fast");
+    if !p.path(ANCHOR).exists() {
+        p.write(ANCHOR, "{}\n");
+    }
+    age_atime(&p, ANCHOR);
+    let aged = atime(&p, ANCHOR);
+    for _ in 0..3 {
+        p.writ("human", &["doctor", "--format", "json"]);
+    }
+    assert_eq!(atime(&p, ANCHOR), aged, "the fast tier opened {ANCHOR}");
+    // Control: a read moves the access time on this filesystem.
+    Command::new("cat").arg(p.path(ANCHOR)).output().unwrap();
+    assert_ne!(
+        atime(&p, ANCHOR),
+        aged,
+        "control: this filesystem does not record reads in atime, so the guard proves nothing"
+    );
+}
+
+/// The incremental run does read the anchor (so the guard above is about the fast tier).
+#[test]
+#[ignore = "finding 260: no survival anchor file yet (0.4.7 item 11, Haris)"]
+fn f260_the_incremental_run_reads_the_anchor_file() {
+    let p = committed_and_open("reads");
+    assert!(p.path(ANCHOR).exists(), "260: {ANCHOR} written");
+    age_atime(&p, ANCHOR);
+    let aged = atime(&p, ANCHOR);
+    p.write("small.txt", "one\n");
+    p.seal("bob", "mid", "small.txt", &[]);
+    p.survival();
+    assert_ne!(atime(&p, ANCHOR), aged, "260: the incremental run read it");
+}

@@ -10,9 +10,23 @@
 #
 # Checks (budgets, not the claim's exact range; the range is what it prints):
 #   1. fast tier median under 1000 ms
-#   2. survival full run max under 5000 ms (sprint 6 budget)
-#   3. survival incremental (cache warm) median under 1000 ms
+#   2. survival full run max under 12000 ms (0.4.7, item 11 and finding 260: the full run
+#      is ceil(1.5 x 7,978 ms) on this repository at 773 seals, Haris 2026-12-13; it was
+#      5000 ms from sprint 6 to 0.4.6, which 0.4.6 missed at 7.0 s and 2d57490 at 9.1 s)
+#   3. survival cached (nothing changed since the last run, cache served, no audit) median
+#      under 1000 ms (the line was called "incremental (cache warm)" through 0.4.6)
 #   4. the copy's doctor result equals the repo's (same findings), so the copy is faithful
+#   5. survival incremental median under 5000 ms in each common shape since the last run
+#      (0.4.7, Haris's shapes; the 5 s budget applies here): I1 one new seal of a small
+#      file on an open spec; I2 one new seal of crates/writ-core/src/repo.rs (a line
+#      appended); I3 HEAD moved by `git commit --no-verify` adding one line to
+#      crates/writ-core/src/doctor.rs, every line kept, no seal
+#   Checks 5 and 6 need the copy green after the full runs (otherwise every run is a full
+#   audit); a copy that is not green prints a NOTE instead and they are not judged.
+#   6. I4 (finding 260): HEAD moved by `git commit --no-verify` cutting the first 300 lines
+#      of crates/writ-core/src/repo.rs, which re-audits every spec on that path: the
+#      incremental verdict (lost count and survival findings) equals the full run's. Its
+#      time is printed, not judged. Fails on 0.4.6 and on f8ddd01 (incremental says green)
 #
 # Usage: doctor_timing.sh [WRIT_BIN] [SCRATCH_DIR] [REPO_DIR] ; RUNS=5 by default.
 #   TIMING_JSON=<path> also writes every sample with its conditions (binary sha256, commit,
@@ -47,16 +61,60 @@ print(f"{sys.argv[1]}: samples {v} median {statistics.median(v):.0f} min {min(v)
 med() { python3 -c 'import statistics,sys; print(int(statistics.median([int(x) for x in sys.argv[1:]])))' "$@"; }
 mx() { python3 -c 'import sys; print(max(int(x) for x in sys.argv[1:]))' "$@"; }
 
-fast=(); full=(); incr=()
+fast=(); full=(); incr=(); one=(); two=(); three=()
 for _ in $(seq "$RUNS"); do fast+=("$("$WRIT" doctor --format json 2>/dev/null | ms)"); done
 for _ in $(seq "$RUNS"); do
     rm -f .writ/survival_cache.json
     full+=("$("$WRIT" doctor --survival --format json 2>/dev/null | ms)")
 done
+full_head="$("$WRIT" doctor --survival --format json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("survival",""))')"
+echo "survival on the copy after the full runs: $full_head"
 for _ in $(seq "$RUNS"); do incr+=("$("$WRIT" doctor --survival --format json 2>/dev/null | ms)"); done
+# Check 4 compares the copy with the repo before the I1 runs below add seals to the copy.
+kinds() { "$WRIT" doctor --format json 2>/dev/null | python3 -c 'import json,sys; print(sorted((f.get("check"), f.get("severity")) for f in json.load(sys.stdin).get("findings",[])))'; }
+copy_kinds="$(kinds)"; repo_kinds="$(cd "$REPO" && kinds)"
+# I1 to I3, then I4, on the copy only: each step changes the state, then the run that audits it.
+DTA() { WRIT_AGENT_ID=dt-bench "$WRIT" "$@" > /dev/null 2>&1; }
+DTA spec add --id dt-incremental --title "doctor_timing incremental" --claim
+for i in $(seq "$RUNS"); do
+    printf 'doctor_timing incremental %s\n' "$i" > "dt_incremental_$i.txt"
+    DTA seal -s "dt I1 $i" --agent dt-bench --spec dt-incremental --paths "dt_incremental_$i.txt"
+    one+=("$("$WRIT" doctor --survival --format json 2>/dev/null | ms)")
+done
+for i in $(seq "$RUNS"); do
+    printf '// doctor_timing I2 %s\n' "$i" >> crates/writ-core/src/repo.rs
+    DTA seal -s "dt I2 $i" --agent dt-bench --spec dt-incremental --paths crates/writ-core/src/repo.rs
+    two+=("$("$WRIT" doctor --survival --format json 2>/dev/null | ms)")
+done
+for i in $(seq "$RUNS"); do
+    printf '// doctor_timing I3 %s\n' "$i" >> crates/writ-core/src/doctor.rs
+    git -c user.name=dt -c user.email=dt@localhost commit -q --no-verify -m "dt I3 $i" crates/writ-core/src/doctor.rs
+    three+=("$("$WRIT" doctor --survival --format json 2>/dev/null | ms)")
+done
+# I4: a hand commit cuts 300 lines from repo.rs. Verdict only; time reported.
+python3 - <<'CUT'
+from pathlib import Path
+p = Path("crates/writ-core/src/repo.rs"); t = p.read_text().splitlines(keepends=True)
+p.write_text("".join(t[300:]))
+CUT
+git -c user.name=dt -c user.email=dt@localhost commit -q --no-verify -m "dt I4 cut" crates/writ-core/src/repo.rs
+verdict() { python3 -c '
+import json,sys
+r=json.load(sys.stdin); s=r.get("survival","")
+lost=int(s.split("survival red: ")[1].split(" ")[0]) if "survival red: " in s else 0
+f=sorted((x["severity"], x["message"]) for x in r.get("findings",[]) if x.get("check")=="survival")
+print(json.dumps({"lost": lost, "green": "survival green" in s, "findings": f, "ms": r.get("elapsed_ms")}))'; }
+i4_incr="$("$WRIT" doctor --survival --format json 2>/dev/null | verdict)"
+rm -f .writ/survival_cache.json .writ/survival_anchor.json
+i4_full="$("$WRIT" doctor --survival --format json 2>/dev/null | verdict)"
 stats "fast tier ms" "${fast[@]}"
 stats "survival full run ms (cache removed each run, total doctor time)" "${full[@]}"
-stats "survival incremental ms (cache warm)" "${incr[@]}"
+stats "survival cached ms (nothing changed, cache served)" "${incr[@]}"
+stats "survival incremental ms, I1 one new seal of a small file" "${one[@]}"
+stats "survival incremental ms, I2 one new seal of repo.rs" "${two[@]}"
+stats "survival incremental ms, I3 HEAD moved, lines kept" "${three[@]}"
+v4() { python3 -c 'import json,sys; r=json.loads(sys.argv[1]); print("lost", r["lost"], "green" if r["green"] else "red", r["ms"], "ms")' "$1"; }
+echo "I4 (300 lines cut from repo.rs by a hand commit): incremental $(v4 "$i4_incr"); full $(v4 "$i4_full")"
 "$WRIT" doctor --survival 2>/dev/null | tail -1
 
 sha="$(shasum -a 256 "$WRIT" | cut -c1-64)"
@@ -67,7 +125,7 @@ if [ -z "${TIMING_JSON+x}" ] && [ -d "$EVD" ]; then
 fi
 if [ -n "${TIMING_JSON:-}" ]; then
     SEALS="$(ls .writ/seals 2>/dev/null | wc -l | tr -d ' ')"
-    FJ="$(IFS=,; echo "${fast[*]}")"; UJ="$(IFS=,; echo "${full[*]}")"; IJ="$(IFS=,; echo "${incr[*]}")"
+    FJ="$(IFS=,; echo "${fast[*]}")"; UJ="$(IFS=,; echo "${full[*]}")"; IJ="$(IFS=,; echo "${incr[*]}")"; OJ="$(IFS=,; echo "${one[*]}")"; TJ="$(IFS=,; echo "${two[*]}")"; HJ="$(IFS=,; echo "${three[*]}")"
     NEWEST="$("$WRIT" log --all --format json --limit 1 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["id"][:12])' 2>/dev/null)"
     python3 - "$TIMING_JSON" <<PY
 import json, os, sys, time
@@ -76,18 +134,26 @@ d = {"what": "writ doctor timing on an rsync copy of a repository (bench/release
      "binary": {"path": "$WRIT", "version": "$("$WRIT" --version)", "sha256": "$sha"},
      "repo": {"path": "$REPO", "commit": "$(git -C "$REPO" rev-parse --short HEAD)", "newest_seal": "$NEWEST", "seals": int("$SEALS" or 0)},
      "load_avg": list(os.getloadavg()), "cpus": os.cpu_count(), "runs": $RUNS,
-     "fast_ms": [$FJ], "survival_full_ms": [$UJ], "survival_incremental_ms": [$IJ]}
+     "fast_ms": [$FJ], "survival_full_ms": [$UJ], "survival_cached_ms": [$IJ],
+     "survival_incremental_i1_ms": [$OJ], "survival_incremental_i2_ms": [$TJ],
+     "survival_incremental_i3_ms": [$HJ], "i4_incremental": json.loads(r'''$i4_incr'''), "i4_full": json.loads(r'''$i4_full''')}
 json.dump(d, open(sys.argv[1], "w"), indent=2)
 print("saved:", sys.argv[1])
 PY
 fi
 
-kinds() { "$WRIT" doctor --format json 2>/dev/null | python3 -c 'import json,sys; print(sorted((f.get("check"), f.get("severity")) for f in json.load(sys.stdin).get("findings",[])))'; }
-copy_kinds="$(kinds)"; repo_kinds="$(cd "$REPO" && kinds)"
 echo "findings: copy $copy_kinds, repo $repo_kinds"
 
 chk "1 fast median < 1000 ms ($(med "${fast[@]}"))" '[ "$(med "${fast[@]}")" -lt 1000 ]'
-chk "2 survival full max < 5000 ms ($(mx "${full[@]}"))" '[ "$(mx "${full[@]}")" -lt 5000 ]'
-chk "3 survival incremental median < 1000 ms ($(med "${incr[@]}"))" '[ "$(med "${incr[@]}")" -lt 1000 ]'
+chk "2 survival full max < 12000 ms ($(mx "${full[@]}"))" '[ "$(mx "${full[@]}")" -lt 12000 ]'
+chk "3 survival cached median < 1000 ms ($(med "${incr[@]}"))" '[ "$(med "${incr[@]}")" -lt 1000 ]'
 chk "4 copy doctor findings equal the repo's" '[ "$copy_kinds" = "$repo_kinds" ]'
+# The incremental shapes are measurable only from a green state: with no current green
+# run every run audits in full. A copy that is not green is reported, not judged.
+GREEN=0; case "$full_head" in *"survival green"*) GREEN=1;; esac
+[ "$GREEN" = 1 ] || echo "NOTE 5 and 6 not judged: survival on the copy is not green ($full_head)"
+[ "$GREEN" = 1 ] && chk "5 survival incremental median < 5000 ms in I1, I2, I3 ($(med "${one[@]}"), $(med "${two[@]}"), $(med "${three[@]}"))" \
+    '[ "$(med "${one[@]}")" -lt 5000 ] && [ "$(med "${two[@]}")" -lt 5000 ] && [ "$(med "${three[@]}")" -lt 5000 ]'
+[ "$GREEN" = 1 ] && chk "6 I4 (260): the incremental verdict equals the full run's (lost count and survival findings)" \
+    'python3 -c "import json,sys; a=json.loads(sys.argv[1]); b=json.loads(sys.argv[2]); sys.exit(0 if (a[\"lost\"], a[\"findings\"]) == (b[\"lost\"], b[\"findings\"]) else 1)" "$i4_incr" "$i4_full"'
 exit $fail

@@ -5959,6 +5959,16 @@ fn print_finish_left_out(root: &Path, plan: &writ_core::repo::FinishPlan, includ
         "Left out: sealed under specs that are not done yet",
         &in_progress,
     );
+    // Finding 249: a shared path whose done spec's content cannot be made.
+    let held: Vec<String> = plan
+        .held
+        .iter()
+        .map(|(p, why)| format!("{p} ({why})"))
+        .collect();
+    section(
+        "Left out: the done spec's sealed content cannot be produced",
+        &held,
+    );
     // Finding 253: work a seal with no spec holds; no finish commits it.
     let specless: Vec<String> = Repository::open_from_dir(root)
         .and_then(|r| r.specless_files())

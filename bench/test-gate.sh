@@ -196,8 +196,6 @@ EXPECTED_IGNORED = {
     "f136_info_note_on_a_committed_spec_survives_the_bound_in_both_tiers",  # 136 info variant (Haris)
     "repo::tests::f222_concurrent_seals_and_updates_lose_no_sealed_by",  # 222: fix built and held out of 0.4.6 (7% over the 50x5 line); remove when 222 proper lands
     # Sprint 8 (0.4.5), assertions before the code (Bri, harness-0-4-5); remove each as it lands.
-    # Sprint 11 (0.4.7) item 15, finding 249 (finish_249.rs, Bri); remove when item 15 lands.
-    "f249_finish_commits_the_done_specs_sealed_content_and_says_so_in_one_line",  # 249
     # Sprint 11 (0.4.7) item 7, finding 236 (status_tty_236.rs, Bri, assert-236); remove when item 7 lands.
     "f236_status_at_a_tty_prints_the_human_first_screen",  # 236 i
     "f236_log_does_not_show_a_completed_specs_seal_as_in_progress_without_saying_when",  # 236 iii

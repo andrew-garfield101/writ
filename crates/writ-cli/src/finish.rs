@@ -546,17 +546,33 @@ pub fn print_shared_open(plan: &FinishPlan, strict: bool) {
             .join(", ")
     };
     let newer: Vec<_> = plan.newer_from_open().collect();
-    if !newer.is_empty() {
+    if !newer.is_empty() && strict {
         println!();
-        let title = if strict {
-            "Newer content sealed under open specs"
-        } else {
-            "Includes newer content sealed under open specs (--strict refuses this)"
-        };
-        println!("{}", format!("{title} ({}):", newer.len()).yellow().bold());
+        println!(
+            "{}",
+            format!("Newer content sealed under open specs ({}):", newer.len())
+                .yellow()
+                .bold()
+        );
         for f in &newer {
             println!(
-                "  {}  {} — completed spec {}, newer from {}",
+                "  {}  {}: completed spec {}, newer from {}",
+                "·".yellow(),
+                f.path,
+                f.spec_id,
+                open(f)
+            );
+        }
+    } else if !newer.is_empty() {
+        // Finding 249: the done spec's own sealed content is committed; the
+        // open spec's later content stays in the working tree, one line each.
+        println!();
+        for f in newer
+            .iter()
+            .filter(|f| !plan.held.iter().any(|(p, _)| *p == f.path))
+        {
+            println!(
+                "  {}  {} committed at spec {}'s sealed content; {} sealed it later, and that stays uncommitted",
                 "·".yellow(),
                 f.path,
                 f.spec_id,

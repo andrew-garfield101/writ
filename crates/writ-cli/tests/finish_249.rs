@@ -148,7 +148,6 @@ fn two_specs_one_path(tag: &str) -> Project {
 }
 
 #[test]
-#[ignore = "finding 249: finish commits the working tree content of a path a later in progress seal changed (0.4.7 item 15, Amis)"]
 fn f249_finish_commits_the_done_specs_sealed_content_and_says_so_in_one_line() {
     let p = two_specs_one_path("commit-x");
     let before = p.git(&["rev-parse", "HEAD"]);

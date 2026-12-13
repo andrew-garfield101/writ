@@ -232,12 +232,13 @@ fn newer_content_from_open_spec_is_listed_and_committed_by_default() {
 
     let text = p.ok("human", &["finish", "-y"]);
 
+    // Finding 249: the done spec's own sealed content is committed, one line says so.
     assert!(
-        text.contains("newer content sealed under open specs"),
+        text.contains("shared.txt committed at spec sa's sealed content; so seal")
+            && text.contains("sealed it later, and that stays uncommitted"),
         "{text}"
     );
-    assert!(text.contains("so seal"), "{text}");
-    assert_eq!(p.head_file("shared.txt"), "one\ntwo from open\n");
+    assert_eq!(p.head_file("shared.txt"), "one\n");
 }
 
 #[test]

@@ -979,7 +979,38 @@ impl Repository {
             .collect();
         plan.shared_open = self.shared_with_open_specs(&specs, &wanted, &plan.stage)?;
         plan.stale = self.stale_own_blobs(&specs, &wanted, &plan.stage)?;
+        self.stage_own_content(&mut plan);
         Ok(plan)
+    }
+
+    /// Finding 249: a path a committing spec sealed and an open spec sealed
+    /// later is staged at the committing spec's own last sealed content;
+    /// the open spec's later content stays uncommitted. When that content
+    /// cannot be produced (its object is missing), the path is not staged
+    /// and is listed in `held` with the reason.
+    fn stage_own_content(&self, plan: &mut FinishPlan) {
+        let newer: Vec<(String, Option<String>, String)> = plan
+            .newer_from_open()
+            .map(|f| (f.path.clone(), f.own_hash.clone(), f.spec_id.clone()))
+            .collect();
+        for (path, own, spec_id) in newer {
+            match &own {
+                Some(h) if !self.objects.exists(h) => {
+                    plan.stage.retain(|(p, _)| *p != path);
+                    plan.held.push((
+                        path.clone(),
+                        format!(
+                            "spec {spec_id}'s sealed content of it is missing from the store, and an open spec sealed it later"
+                        ),
+                    ));
+                }
+                _ => {
+                    if let Some(entry) = plan.stage.iter_mut().find(|(p, _)| *p == path) {
+                        entry.1 = own;
+                    }
+                }
+            }
+        }
     }
 
     /// Of `stage`, the paths git and writ both ignore that HEAD does not
@@ -13176,6 +13207,9 @@ pub struct FinishPlan {
     /// 116). The seal stays as history; the survival tier's info note
     /// names them.
     pub ignored: Vec<String>,
+    /// Finding 249: shared paths not staged because the committing spec's
+    /// own sealed content cannot be produced, as `(path, reason)`.
+    pub held: Vec<(String, String)>,
 }
 
 /// A committing spec's own blob that a later seal superseded.
@@ -13204,7 +13238,8 @@ pub struct SharedOpenFile {
     pub spec_id: String,
     /// That spec's own sealed blob for the path (`None`: it deleted it).
     pub own_hash: Option<String>,
-    /// The newest sealed version, which finish stages by default.
+    /// The newest sealed version (an open spec's, when newer). Finding
+    /// 249: finish stages `own_hash`, not this.
     pub staged_hash: Option<String>,
     /// Open specs that sealed the path, as `(spec_id, newest seal id)`.
     pub open_specs: Vec<(String, String)>,
@@ -38287,7 +38322,8 @@ mod finish_per_spec_tests {
                 .1
                 .clone()
         };
-        assert_eq!(staged(&plan), shared.staged_hash);
+        // Finding 249: the done spec's own sealed content is staged.
+        assert_eq!(staged(&plan), shared.own_hash);
         assert_eq!(
             plan.stale.len(),
             1,

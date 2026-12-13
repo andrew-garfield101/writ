@@ -198,16 +198,13 @@ EXPECTED_IGNORED = {
     # Sprint 8 (0.4.5), assertions before the code (Bri, harness-0-4-5); remove each as it lands.
     # Sprint 11 (0.4.7) item 15, finding 249 (finish_249.rs, Bri); remove when item 15 lands.
     "f249_finish_commits_the_done_specs_sealed_content_and_says_so_in_one_line",  # 249
-    # Sprint 11 (0.4.7) item 5, findings 230, 234 and the key line (init_230_234.rs, Bri, assert-230-234); remove when item 5 lands.
-    "f230_init_on_an_empty_repo_says_not_detected_and_writes_by_default",  # 230
-    "f230_init_with_claude_present_says_detected_and_why",  # 230
-    "f230_init_output_has_no_dashes_as_punctuation",  # 230
-    "f_keyline_init_names_the_keys_it_made_and_a_rerun_says_nothing",  # 230 key line
-    "f234_the_seal_option_block_is_the_same_on_all_four_surfaces",  # 234
-    "f234_no_surface_says_all_changes_or_auto_scoped_for_seal",  # 234
-    # Sprint 11 (0.4.7) item 16, finding 254 (window_254.rs, Bri, assert-254); remove when item 16 lands.
-    "f254_sole_open_window_without_text_or_scope_does_not_seal_and_names_the_likelier_writer",  # 254
-    "f254_a_lone_window_seals_and_marks_the_record_window_only",  # 254
+    # Sprint 11 (0.4.7) item 6, findings 237, 239 (finish_generated_237.rs, Bri, assert-237-239); remove when item 6 lands.
+    "f237_init_ends_with_one_line_saying_the_generated_files_are_yours_to_commit",  # 237
+    "f239_finish_names_the_untracked_generated_files_once_with_the_git_add_line",  # 239
+    # Sprint 11 (0.4.7) item 17, finding 253 (specless_253.rs, Bri, assert-253); remove when item 17 lands.
+    "f253_status_counts_the_file_and_names_the_seal_as_having_no_spec",  # 253
+    "f253_doctor_reports_the_path_left_out_because_it_was_sealed_with_no_spec",  # 253
+    "f253_finish_lists_the_path_with_the_reason_and_does_not_say_nothing_to_commit",  # 253
 }
 # Gate checks waiting on an implementation: reported, not failed, and a
 # problem once they pass (remove the entry then), like EXPECTED_IGNORED.

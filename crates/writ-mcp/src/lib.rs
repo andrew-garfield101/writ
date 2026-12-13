@@ -33,9 +33,9 @@ pub struct SealParams {
     pub spec: Option<String>,
     /// Your agent identity (defaults to 'claude-code').
     pub agent: Option<String>,
-    /// The files you changed. Without it, only files your spec owns are
-    /// sealed (its scope plus files its earlier seals captured); other
-    /// agents' pending files are never included.
+    /// Seals exactly these files. Without it, the seal takes the spec's own
+    /// files, and files no open spec owns only when the spec declares no
+    /// file scope and no other agent holds a claim.
     pub paths: Option<Vec<String>>,
     /// Allow sealing with zero file changes (metadata-only seal).
     pub allow_empty: Option<bool>,

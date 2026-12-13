@@ -63,11 +63,27 @@ macro_rules! cmd_spec_add_with {
 #[macro_export]
 macro_rules! paths_note {
     () => {
-        "`--paths` lists the files you changed (comma-separated). Without it, only files your spec owns are sealed (its `--scope` plus files its earlier seals captured); another agent's pending files are never included."
+        "--paths <files>: seals exactly these files. Without it, the seal takes the spec's own files, and files no open spec owns only when the spec declares no file scope and no other agent holds a claim."
     };
 }
 
 pub const PATHS_NOTE: &str = paths_note!();
+
+/// Finding 234 (CC ruling): what `writ seal` does with `--spec` and
+/// without `--paths`, in the code's own terms (`cmd_seal`'s spec
+/// resolution, `seal_scope`). The one text every seal surface carries:
+/// the slash command, the skill, the workflow step and the command list.
+#[macro_export]
+macro_rules! seal_options {
+    () => {
+        concat!(
+            "--spec <id>: optional when you hold exactly one claimed spec, or created exactly one unclaimed one; otherwise required, and writ names your specs when it refuses. ",
+            paths_note!()
+        )
+    };
+}
+
+pub const SEAL_OPTIONS: &str = seal_options!();
 
 /// Finding 114: agents act on doctor's fixes, including fixes about other
 /// agents' specs, unless the fix is marked for a human. The same sentence
@@ -119,7 +135,7 @@ pub fn workflow_steps() -> [String; 5] {
     [
         "BEFORE starting any work, run `writ context` to check project state".to_string(),
         format!("If no spec is assigned to you, create one: `{SPEC_ADD}`"),
-        format!("AFTER each meaningful unit of work: `{SEAL}` (auto-scoped to your spec)"),
+        format!("AFTER each meaningful unit of work: `{SEAL}`. {SEAL_OPTIONS}"),
         format!("When the task is complete, BEFORE reporting results: `{SPEC_DONE}`"),
         DOCTOR_NOTE.to_string(),
     ]

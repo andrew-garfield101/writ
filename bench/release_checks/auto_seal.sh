@@ -268,8 +268,11 @@ chk("13 refused auto seal: no seal, exit 0 (or 2, which Claude Code treats as fe
 chk("14 refused auto seal: one line to the agent naming the path, the other agent and a fix",
     len(told) == 1 and len(msg.splitlines()) == 1 and "shared.txt" in msg and bool(b_id) and b_id in msg and "fix:" in msg,
     f"told={told} other={b_id}")
-chk("15 refused auto seal: the fix is not --force and not a destructive restore",
-    bool(msg) and "--force" not in msg and "restore" not in msg, msg)
+# 244: the refusal names the one file restore ("writ restore <seal> --paths <file>");
+# a plain "writ restore <seal>" (every file) or --force would still fail here.
+chk("15 refused auto seal: the fix is not --force and names no restore but the one file form",
+    bool(msg) and "--force" not in msg
+    and not re.search(r"writ restore \S+(?! --paths)(\s|;|$)", msg), msg)
 
 # --- 168 / 169 / 170: the ambiguity line, its fix from any state, and the auto title ----------
 # Bash Pre/Post hooks fed by hand as Claude Code would (tool_name Bash, tool_use_id),

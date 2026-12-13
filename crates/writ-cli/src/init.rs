@@ -14,6 +14,7 @@ use writ_core::config::{
     ProjectConfig, ProjectMeta, SecurityConfig, UserConfig, WorkflowConfig,
 };
 use writ_core::env_scan::{detect_user_name, EnvironmentScan};
+use writ_core::hooks::Framework;
 
 /// Options passed from CLI flags to control init behavior.
 #[derive(Debug, Clone, Default)]
@@ -422,37 +423,12 @@ fn display_scan_results(scan: &EnvironmentScan) {
         }
     }
 
-    // Frameworks
-    if scan.claude_detected() {
-        let indicators: Vec<&str> = [
-            if scan.claude_md_exists {
-                Some("CLAUDE.md")
-            } else {
-                None
-            },
-            if scan.claude_dir_exists {
-                Some(".claude/")
-            } else {
-                None
-            },
-        ]
-        .iter()
-        .filter_map(|x| *x)
-        .collect();
-        println!(
-            "  {} Claude Code detected ({})",
-            "✓".green(),
-            indicators.join(", ")
-        );
-    } else {
-        println!("  {} No CLAUDE.md found — will create", "·".dimmed());
-    }
-
-    if scan.codex_detected() {
-        println!("  {} Codex detected", "✓".green());
-    } else {
-        println!("  {} No AGENTS.md found — will create", "·".dimmed());
-    }
+    // Frameworks (finding 230): what was detected, and from what.
+    println!(
+        "  {}",
+        framework_detection_line(scan, Framework::ClaudeCode)
+    );
+    println!("  {}", framework_detection_line(scan, Framework::Codex));
 
     // Project name
     println!(
@@ -461,6 +437,46 @@ fn display_scan_results(scan: &EnvironmentScan) {
         scan.project_name.bold(),
         scan.project_name_source
     );
+}
+
+// ---------------------------------------------------------------------------
+// Finding 230: say what was detected, and why each tool's files are written
+// ---------------------------------------------------------------------------
+
+/// The display name and the files that would show the tool is in use.
+fn framework_words(fw: Framework) -> (&'static str, &'static str) {
+    match fw {
+        Framework::ClaudeCode => ("Claude Code", "no CLAUDE.md or .claude/"),
+        Framework::Codex => ("Codex", "no AGENTS.md or .codex/"),
+        _ => ("Agent tool", "nothing found"),
+    }
+}
+
+fn framework_detection(scan: &EnvironmentScan, fw: Framework) -> Option<Vec<String>> {
+    scan.frameworks
+        .iter()
+        .find(|f| f.framework == fw && f.detected)
+        .map(|f| f.indicators.clone())
+}
+
+/// "Claude Code: detected (.claude/)" or "Claude Code: not detected (no
+/// CLAUDE.md or .claude/)".
+pub fn framework_detection_line(scan: &EnvironmentScan, fw: Framework) -> String {
+    let (name, absent) = framework_words(fw);
+    match framework_detection(scan, fw) {
+        Some(found) => format!("{} {name}: detected ({})", "✓".green(), found.join(", ")),
+        None => format!("{} {name}: not detected ({absent})", "·".dimmed()),
+    }
+}
+
+/// Why init writes a tool's files: it was detected, or it is on by default
+/// and `skip_flag` turns it off.
+pub fn framework_write_reason(scan: &EnvironmentScan, fw: Framework, skip_flag: &str) -> String {
+    if framework_detection(scan, fw).is_some() {
+        "because it was detected".to_string()
+    } else {
+        format!("because it is on by default; {skip_flag} skips it")
+    }
 }
 
 // ---------------------------------------------------------------------------

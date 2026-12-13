@@ -1377,7 +1377,17 @@ enum Owner {
     /// Several identities' intervals contain the write (or, with no usable
     /// mtime, overlapped this call): sealed to nobody; each is told.
     Ambiguous(Vec<String>),
+    /// Finding 254: only this identity's window contains the write, but
+    /// these other identities' windows closed within [`LIKELIER_SPAN_NS`]
+    /// before it: the write is likelier theirs (a backgrounded or slow
+    /// command still writing after its call returned). Sealed here only on
+    /// text or scope evidence.
+    RecentlyClosed(Vec<String>),
 }
+
+/// Finding 254 (CC ruling, 5 s): how long before a write another
+/// identity's closed window still makes it the likelier writer.
+const LIKELIER_SPAN_NS: i128 = 5 * NS_PER_SEC;
 
 const NS_PER_SEC: i128 = 1_000_000_000;
 
@@ -1412,7 +1422,14 @@ fn attribute(
         }
     }
     let owner = match who.len() {
-        1 if who[0] == mine.agent => Owner::Mine,
+        1 if who[0] == mine.agent => {
+            let recent = recently_closed(mtime_ns, others);
+            if recent.is_empty() {
+                Owner::Mine
+            } else {
+                Owner::RecentlyClosed(recent)
+            }
+        }
         1 => Owner::Theirs,
         0 => {
             let (s, e) = (mine.start_ns(), mine.end_ns(now_ns));
@@ -1432,6 +1449,54 @@ fn attribute(
         _ => Owner::Ambiguous(who),
     };
     (owner, coarse)
+}
+
+/// Finding 254: other identities whose window closed within
+/// [`LIKELIER_SPAN_NS`] before the write (`mtime_ns`), deduped, in order.
+fn recently_closed(mtime_ns: Option<i128>, others: &[BashWindow]) -> Vec<String> {
+    let Some(t) = mtime_ns else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = Vec::new();
+    for w in others {
+        let Some(end) = w
+            .end
+            .and_then(|e| e.timestamp_nanos_opt())
+            .map(|e| e as i128)
+        else {
+            continue;
+        };
+        if end < t && t - end <= LIKELIER_SPAN_NS && !out.contains(&w.agent) {
+            out.push(w.agent.clone());
+        }
+    }
+    out
+}
+
+/// Finding 254 (CC ruling): scope evidence that `rel` is `agent`'s: it is
+/// in the `file_scope` of an open spec the agent holds, or a seal on such a
+/// spec already recorded it. Read only; false when the repository cannot
+/// be opened. Seals are read newest first and only for the agent's open
+/// specs.
+fn scope_evidence(root: &Path, agent: &str, rel: &str) -> bool {
+    let Ok(repo) = Repository::open(root) else {
+        return false;
+    };
+    let Ok(specs) = repo.list_specs() else {
+        return false;
+    };
+    specs
+        .iter()
+        .filter(|s| {
+            s.claimed_by.as_deref() == Some(agent) && s.status != crate::spec::SpecStatus::Complete
+        })
+        .any(|s| {
+            crate::seal_scope::path_in_scope(&s.file_scope, rel)
+                || s.sealed_by.iter().rev().any(|id| {
+                    repo.load_seal(id)
+                        .is_ok_and(|seal| seal.changes.iter().any(|c| c.path == rel))
+                })
+        })
 }
 
 /// True when `cmd` names `needle` as a whole word: not preceded by a
@@ -1514,6 +1579,27 @@ fn ambiguous_line(paths: &[(String, Vec<String>)], agent: Option<&str>) -> Strin
     )
 }
 
+/// Finding 254: the ask line when only `me`'s command was running at the
+/// write and another identity's command had just ended (the likelier
+/// writer). Same fix as [`ambiguous_line`].
+fn likelier_line(paths: &[(String, Vec<String>)], me: &str, agent: Option<&str>) -> String {
+    let names: Vec<&str> = paths.iter().map(|(p, _)| p.as_str()).collect();
+    let mut others: Vec<String> = paths.iter().flat_map(|(_, w)| w.clone()).collect();
+    others.sort();
+    others.dedup();
+    let ended = match others.as_slice() {
+        [one] => format!("{one}'s command had just ended"),
+        many => format!("the commands of {} had just ended", many.join(", ")),
+    };
+    let agent = agent.map(|a| format!(" --agent {a}")).unwrap_or_default();
+    format!(
+        "{} changed while {me} ran a command and {ended}; writ could not tell whose change it is; \
+         if it is yours: writ seal --paths {} --auto{agent}",
+        names.join(", "),
+        names.join(",")
+    )
+}
+
 /// Ambiguous paths, recorded so the other identity's Post does not seal
 /// what this one declined: path -> (content hash, identities told).
 #[derive(Debug, Default, serde::Serialize, Deserialize)]
@@ -1552,6 +1638,9 @@ struct BashVerdict {
     by_text: Vec<String>,
     /// Ambiguous paths to tell this identity about.
     tell: Vec<(String, Vec<String>)>,
+    /// Finding 254: paths to tell this identity about whose likelier writer
+    /// is another identity whose command had just ended.
+    tell_likelier: Vec<(String, Vec<String>)>,
 }
 
 /// Paths this window changed that are this identity's, and the lines to
@@ -1635,8 +1724,70 @@ fn bash_attribution(
             }
             o => o,
         };
+        // Finding 254: a write only this window contains, with another
+        // identity's window closed just before it, is this identity's only
+        // on scope evidence or its command naming the path; else nobody's,
+        // and the record names the likelier writer.
+        let owner = match owner {
+            Owner::RecentlyClosed(likelier) => {
+                // Evidence for this identity: its own running command names
+                // the path (a successor edit, whatever the closed command
+                // named), or the path is its spec's.
+                if names_path(&w.command, &rel) || scope_evidence(root, &w.agent, &rel) {
+                    Owner::Mine
+                } else {
+                    let mut who = vec![w.agent.clone()];
+                    who.extend(likelier.iter().cloned());
+                    if !text_loaded {
+                        text_windows = other_windows(writ_dir, &w.agent);
+                        text_windows.extend(own_all_windows(writ_dir, &w.agent));
+                        text_loaded = true;
+                    }
+                    match command_text_owner(&rel, &who, w, &text_windows, now_ns) {
+                        Some(c) => {
+                            log.write(json!({"event": event, "tool": "Bash", "path": rel,
+                                "agent": w.agent, "outcome": "attributed_from_command",
+                                "owner": c, "agents": who, "likelier": likelier,
+                                "attributed_by": crate::seal::ATTRIBUTED_BY_COMMAND_TEXT,
+                                "detail": "exactly one candidate's command names the path"}));
+                            if c == w.agent {
+                                v.by_text.push(rel);
+                            }
+                            continue;
+                        }
+                        None => {
+                            let told = Told::load(writ_dir, &w.agent).first_time(&rel, "ambiguous")
+                                && shown;
+                            log.write(json!({"event": event, "tool": "Bash", "path": rel,
+                                "agent": w.agent, "outcome": "ambiguous", "agents": who,
+                                "likelier": likelier, "coarse_mtime": coarse, "told": told,
+                                "detail": "only this window was open at the write, but another agent's window closed just before it, and no command text or spec scope names the path"}));
+                            amb.paths.insert(rel.clone(), (hash, who.clone()));
+                            amb_changed = true;
+                            if told {
+                                v.tell_likelier.push((rel.clone(), likelier.clone()));
+                            }
+                            continue;
+                        }
+                    }
+                }
+            }
+            o => o,
+        };
         match owner {
-            Owner::Mine => v.mine.push(rel),
+            Owner::Mine => {
+                // Finding 254: a lone window still seals (finding 153); the
+                // record says when the window was the only evidence.
+                let text = names_path(&w.command, &rel);
+                if !text && !scope_evidence(root, &w.agent, &rel) {
+                    log.write(json!({"event": event, "tool": "Bash", "path": rel,
+                        "agent": w.agent, "outcome": "window_only", "by": "window_only",
+                        "detail": "attributed on this agent's window alone: no command text or spec scope names the path"}));
+                }
+                v.mine.push(rel)
+            }
+            // Resolved to Mine or recorded above; a hook never panics.
+            Owner::RecentlyClosed(_) => {}
             Owner::Theirs => log.write(json!({"event": event, "tool": "Bash",
                 "path": rel, "agent": w.agent, "outcome": "skipped", "coarse_mtime": coarse,
                 "detail": "another agent's write (only its interval contains the mtime)"})),
@@ -1737,7 +1888,7 @@ fn bash_post(writ_dir: &Path, input: &HookInput, log: &HookLog) -> WritResult<Op
         return Ok(None);
     }
     let v = bash_attribution(writ_dir, &root, &w, POST_EVENT, true, log);
-    let (mine, by_text, amb) = (v.mine, v.by_text, v.tell);
+    let (mine, by_text, amb, likelier) = (v.mine, v.by_text, v.tell, v.tell_likelier);
     let started = w.at;
     close_window(&path, w);
     let mut tell: Vec<String> = Vec::new();
@@ -1753,9 +1904,12 @@ fn bash_post(writ_dir: &Path, input: &HookInput, log: &HookLog) -> WritResult<Op
             "edit_to_seal_ms_at_most": (chrono::Utc::now() - started).num_milliseconds()}),
         );
     }
+    let agent = who.parent.is_some().then_some(who.id.as_str());
     if !amb.is_empty() {
-        let agent = who.parent.is_some().then_some(who.id.as_str());
         tell.push(ambiguous_line(&amb, agent));
+    }
+    if !likelier.is_empty() {
+        tell.push(likelier_line(&likelier, &who.id, agent));
     }
     Ok((!tell.is_empty()).then(|| additional_context(input, &tell.join("; also: "))))
 }

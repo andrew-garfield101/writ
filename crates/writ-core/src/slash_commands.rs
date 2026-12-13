@@ -53,23 +53,27 @@ Options:
 
 const WRIT_SEAL: SlashCommandTemplate = SlashCommandTemplate {
     name: "writ-seal",
-    content: r#"Seal the current work as a writ checkpoint.
+    content: concat!(
+        r#"Seal the current work as a writ checkpoint.
 
 Run this after each meaningful unit of work to create an immutable snapshot.
 
 ```bash
-writ seal -s "$ARGUMENTS" --spec <spec-id>
+writ seal -s "$ARGUMENTS" --paths <changed files, comma-separated>
 ```
+
+"#,
+        seal_options!(),
+        r#"
 
 Options:
 - `-s "<summary>"` — clear description of what you accomplished (required)
-- `--spec <id>` — the spec this work belongs to (expected)
-- `--agent <id>` — your agent identity (auto-detected if omitted)
-- `--paths <file1,file2>` — specific file paths to seal (default: all changes)
+- `--agent <name>` — your agent identity (auto-detected if omitted)
 - `--tests-passed N --tests-failed M` — include test results
 
 When your task is fully complete, run `writ spec done <spec-id>` instead.
-"#,
+"#
+    ),
 };
 
 const WRIT_SPEC_ADD: SlashCommandTemplate = SlashCommandTemplate {

@@ -2435,6 +2435,52 @@ fn color_risk_level(level: &str) -> colored::ColoredString {
     }
 }
 
+/// Identities with a public key in `.writ/keys` (empty when there is none).
+fn signing_key_names(cwd: &Path) -> std::collections::BTreeSet<String> {
+    std::fs::read_dir(cwd.join(".writ").join("keys"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            e.file_name()
+                .to_str()
+                .and_then(|n| n.strip_suffix(".pub"))
+                .map(str::to_string)
+        })
+        .collect()
+}
+
+/// Item 5 (CC's ruling): one line naming the keys this run made, the
+/// identities first and writ's own convergence key second; nothing when
+/// the run made none.
+fn key_line(
+    before: &std::collections::BTreeSet<String>,
+    after: &std::collections::BTreeSet<String>,
+) -> Option<String> {
+    const ENGINE: &str = "convergence";
+    let made: Vec<&str> = after.difference(before).map(String::as_str).collect();
+    let engine = made.contains(&ENGINE);
+    let ids: Vec<&str> = made.into_iter().filter(|n| *n != ENGINE).collect();
+    let where_ = "(.writ/keys)";
+    match (ids.is_empty(), engine) {
+        (true, false) => None,
+        (true, true) => Some(format!(
+            "signing key generated for writ's convergence engine {where_}"
+        )),
+        (false, true) => Some(format!(
+            "signing keys generated for {} and for writ's convergence engine {where_}",
+            ids.join(", ")
+        )),
+        (false, false) if ids.len() == 1 => {
+            Some(format!("signing key generated for {} {where_}", ids[0]))
+        }
+        (false, false) => Some(format!(
+            "signing keys generated for {} {where_}",
+            ids.join(", ")
+        )),
+    }
+}
+
 fn cmd_init(
     cwd: &PathBuf,
     format: &str,
@@ -2463,6 +2509,10 @@ fn cmd_init(
             std::process::exit(1);
         }
     }
+
+    // Item 5 key line: the keys that exist before this run, so the run can
+    // name only the ones it made.
+    let keys_before = signing_key_names(cwd);
 
     // Phase 1+2: Interactive flow collects user preferences via prompts.
     let mut plan = init::plan_init(&opts)?;
@@ -2662,6 +2712,25 @@ fn cmd_init(
 
             if plan.enable_claude {
                 println!("{} Claude Code integration configured", "✓".green());
+                let mut files = vec![
+                    "CLAUDE.md",
+                    ".claude/settings.json",
+                    ".claude/commands/",
+                    ".claude/skills/",
+                ];
+                if cwd.join(".mcp.json").exists() {
+                    files.push(".mcp.json");
+                }
+                println!(
+                    "  {} writing {} {}",
+                    "→".green(),
+                    files.join(", "),
+                    init::framework_write_reason(
+                        &plan.scan,
+                        writ_core::hooks::Framework::ClaudeCode,
+                        "--no-claude"
+                    )
+                );
                 println!(
                     "  {} Agent permissions: Bash(writ *), mcp__writ__*",
                     "→".green()
@@ -2683,6 +2752,15 @@ fn cmd_init(
             }
             if plan.enable_codex {
                 println!("{} Codex / OpenAI integration configured", "✓".green());
+                println!(
+                    "  {} writing AGENTS.md {}",
+                    "→".green(),
+                    init::framework_write_reason(
+                        &plan.scan,
+                        writ_core::hooks::Framework::Codex,
+                        "--no-codex"
+                    )
+                );
             }
             if plan.enable_generic {
                 println!("{} Generic agent instructions created", "✓".green());
@@ -2708,6 +2786,10 @@ fn cmd_init(
                 commit_mode,
                 mode_desc
             );
+
+            if let Some(line) = key_line(&keys_before, &signing_key_names(cwd)) {
+                println!("{} {line}", "✓".green());
+            }
 
             if let Some(ref err) = result.import_error {
                 eprintln!("{} Import error: {}", "✗".red(), err);

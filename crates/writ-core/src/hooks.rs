@@ -1353,6 +1353,7 @@ impl PipeTemplate for str {
             .replace("@SEAL@", crate::template::SEAL)
             .replace("@SPEC_DONE@", crate::template::SPEC_DONE)
             .replace("@CLAIM_NOTE@", crate::template::CLAIM_NOTE)
+            .replace("@SEAL_OPTIONS@", crate::template::SEAL_OPTIONS)
     }
 }
 
@@ -1429,11 +1430,11 @@ Available formats:
 ## Key Commands
 
 - `writ context` — structured project state
-- `writ context --spec <id>` — context scoped to a specific task
-- `writ seal -s "<summary>" --paths <changed files, comma-separated>` — checkpoint work (auto-scoped to your spec)
+- `writ context --spec <spec-id>` — context scoped to a specific task
+- `writ seal -s "<summary>" --paths <changed files, comma-separated>` — checkpoint work. @SEAL_OPTIONS@
 - `@SPEC_ADD@` — create a task spec (ID auto-generated)
 - `writ spec status` — view active specs
-- `@SPEC_DONE@` — mark your task complete (auto-scoped to your spec)
+- `@SPEC_DONE@` — mark your task complete (the spec you hold; pass its id when you hold several)
 - `writ status` — project overview (agents, specs, progress)
 - `writ diff` — preview file changes
 - `writ log` — recent seal history

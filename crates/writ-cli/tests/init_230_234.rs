@@ -182,7 +182,6 @@ const CODEX_FILES: [&str; 1] = ["AGENTS.md"];
 // ── 230 ────────────────────────────────────────────────────────────────
 
 #[test]
-#[ignore = "finding 230: init does not say what it detected or why it writes each tool's files (0.4.7 item 5, Amis)"]
 fn f230_init_on_an_empty_repo_says_not_detected_and_writes_by_default() {
     let p = Project::new("empty");
     let out = p.init();
@@ -195,7 +194,6 @@ fn f230_init_on_an_empty_repo_says_not_detected_and_writes_by_default() {
 }
 
 #[test]
-#[ignore = "finding 230: init does not say what it detected or why it writes each tool's files (0.4.7 item 5, Amis)"]
 fn f230_init_with_claude_present_says_detected_and_why() {
     let p = Project::new("claude");
     fs::create_dir_all(p.path(".claude")).unwrap();
@@ -206,7 +204,6 @@ fn f230_init_with_claude_present_says_detected_and_why() {
 }
 
 #[test]
-#[ignore = "finding 230: init output uses dashes as punctuation (0.4.7 item 5, Amis)"]
 fn f230_init_output_has_no_dashes_as_punctuation() {
     let empty = Project::new("dash-empty");
     assert_no_dashes(&empty.init(), "init on an empty repo");
@@ -218,7 +215,6 @@ fn f230_init_output_has_no_dashes_as_punctuation() {
 // ── Key line ───────────────────────────────────────────────────────────
 
 #[test]
-#[ignore = "item 5 key line: init does not say it generated signing keys (0.4.7 item 5, Amis)"]
 fn f_keyline_init_names_the_keys_it_made_and_a_rerun_says_nothing() {
     let p = Project::new("keys");
     let out = p.init();
@@ -290,7 +286,6 @@ fn raw_block(s: &str) -> Option<&str> {
 }
 
 #[test]
-#[ignore = "finding 234: the seal option text differs across the slash command, skill and instructions (0.4.7 item 5, Amis)"]
 fn f234_the_seal_option_block_is_the_same_on_all_four_surfaces() {
     let p = Project::new("block");
     p.init();
@@ -317,7 +312,6 @@ fn f234_the_seal_option_block_is_the_same_on_all_four_surfaces() {
 }
 
 #[test]
-#[ignore = "finding 234: the slash command says '--paths (default: all changes)' (0.4.7 item 5, Amis)"]
 fn f234_no_surface_says_all_changes_or_auto_scoped_for_seal() {
     let p = Project::new("wrong");
     p.init();

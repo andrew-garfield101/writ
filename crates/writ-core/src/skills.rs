@@ -165,9 +165,8 @@ Create a checkpoint after each meaningful unit of work.
 ```
 
 "#,
-        paths_note!(),
+        seal_options!(),
         r#"
-The `--spec` flag is optional if you have exactly one claimed spec (auto-scoped).
 
 ## When to Seal
 
@@ -187,9 +186,7 @@ Be specific about WHAT changed, not HOW:
 ## Options
 
 - `-s "summary"` — clear description of what you accomplished (required)
-- `--spec <id>` — the spec this work belongs to (optional if you have one claimed spec)
 - `--tests-passed N --tests-failed M` — test results for this checkpoint
-- `--paths file1,file2` — the files you changed (default: only files your spec owns)
 "#
     ),
     supporting_files: &[SupportingFile {

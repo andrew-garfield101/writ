@@ -402,7 +402,6 @@ fn names_other(r: &Value, who: &str) -> bool {
 }
 
 #[test]
-#[ignore = "finding 254: the hook seals a path to the only open window with no other evidence (0.4.7 item 16, Amis)"]
 fn f254_sole_open_window_without_text_or_scope_does_not_seal_and_names_the_likelier_writer() {
     let (p, told) = two_windows("two", "cargo build --release");
     let log = p.hooks_log();
@@ -487,7 +486,6 @@ fn g254_drain_skips_a_write_that_falls_in_another_agents_command() {
 /// the path is sealed to B, and the record says the attribution was by
 /// window only (`by: window_only`).
 #[test]
-#[ignore = "finding 254: a window only attribution is not marked on the record (0.4.7 item 16, Amis)"]
 fn f254_a_lone_window_seals_and_marks_the_record_window_only() {
     let p = Project::new("lone");
     p.bash_pre(BRAVO, "sess-b", "toolu_b_2", "cargo build --release");

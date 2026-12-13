@@ -9,7 +9,9 @@
 # read (line 30 gone) and seals by hand under sa.
 #   1 alpha's hand seal exits non-zero, seals nothing, names bravo and the file
 #   2 the refusal offers --allow-removals (and never --force)
-#   3 with --allow-removals the seal lands and the record says "accepted bravo's version"
+#   3 with --allow-removals the seal lands and the record says what happened: "alpha kept its
+#     own version of shared.txt and removed 1 line(s) sealed by bravo after being told" (0.4.7,
+#     finding 250; through 0.4.6 it said "accepted bravo's version", the opposite)
 #   4 alpha replacing its own sealed line by hand is unchanged: not a foreign removal, no
 #     mention of bravo, sealed as alpha's own (0.4.2 and freeze 3 seal it with no refusal)
 #   5 merge path: alpha restores bravo's line and its plain hand seal is accepted
@@ -65,8 +67,8 @@ chk "1 hand seal dropping bravo's sealed line: refused, nothing sealed, names br
 chk "2 the refusal offers --allow-removals and never --force" \
     'grep -q -- "--allow-removals" "$D/refused.txt" && ! grep -q -- "--force" "$D/refused.txt"'
 w alpha seal -s alpha --agent alpha --spec sa --paths shared.txt --allow-removals shared.txt > "$D/allowed.txt" 2>&1; RC=$?
-chk "3 with --allow-removals the seal lands; the record says alpha accepted bravo's version" \
-    '[ "$RC" -eq 0 ] && grep -q "accepted bravo'"'"'s version" "$D/allowed.txt"'
+chk "3 with --allow-removals the seal lands; the record says alpha kept its own version and removed bravo's line (250)" \
+    '[ "$RC" -eq 0 ] && grep -q "alpha kept its own version of shared.txt and removed 1 line(s) sealed by bravo after being told" "$D/allowed.txt" && ! grep -q "accepted bravo'"'"'s version" "$D/allowed.txt"'
 chk "12 the refusal never prints the config key (no how-to for turning the check off)" 'grep -q -- --allow-removals "$D/refused.txt" && ! grep -q foreign_line_check "$D/refused.txt"'
 sed -n 1,12p "$D/refused.txt"
 

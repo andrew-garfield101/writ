@@ -377,8 +377,10 @@ def test_verify_cli_takes_refusal_check(tmp_path):
     assert "--refusal-check" in p.stdout and "seal_refused" in p.stdout
 
 
-UNDER_TEST = Path(os.environ.get("WT_WRIT_UNDER_TEST",
-                                 KIT.parent.parent / "target" / "release" / "writ"))
+# Resolved to an absolute path once, at import: the tests change directory, so a relative
+# WT_WRIT_UNDER_TEST used to fail with FileNotFoundError (item 12). Symlinks are kept.
+UNDER_TEST = Path(os.path.abspath(os.environ.get(
+    "WT_WRIT_UNDER_TEST", str(KIT.parent.parent / "target" / "release" / "writ"))))
 
 
 @pytest.mark.skipif(not UNDER_TEST.exists(), reason=f"needs a writ build at {UNDER_TEST} "
@@ -482,3 +484,24 @@ def test_f244_refusal_break_recovers_with_the_one_restore_line_and_keeps_walker_
     assert walker.read_text() == "ROUTES = ['/health']\n", "the walker's own work is kept"
     v = breaks.doctor(repo, w)
     assert not [f for f in v.get("findings", []) if "app.py" in (f.get("paths") or [])], v
+
+
+# ---------------------------------------------------------------------------
+# Item 12: the kit runs from any checkout
+# ---------------------------------------------------------------------------
+
+def test_under_test_path_is_absolute_whatever_the_variable_says():
+    assert UNDER_TEST.is_absolute(), UNDER_TEST
+
+
+def test_persona_build_repo_needs_no_team_docs_checkout(tmp_path, monkeypatch):
+    """The python-api scaffold is vendored: build_repo works with no
+    TEAM_WRIT_DOCS beside the checkout (CI, a copy, an archive)."""
+    import persona
+    monkeypatch.setattr(persona, "REPO_ROOT", tmp_path / "nowhere")
+    repo = tmp_path / "repo"
+    persona.build_repo(repo)
+    for f in ("app.py", "models.py", "requirements.txt", "README.md", ".gitignore"):
+        assert (repo / f).exists(), f
+    log = subprocess.run(["git", "log", "--oneline"], cwd=repo, capture_output=True, text=True)
+    assert len(log.stdout.splitlines()) == 3, log.stdout  # initial api, readme, ignore caches

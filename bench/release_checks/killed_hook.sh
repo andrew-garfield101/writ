@@ -5,6 +5,10 @@
 #    a yellow finding: "hook killed before it finished: <tool> for <identity> at
 #    <time>". Its fix is the seal that never happened,
 #    `writ seal --paths <paths> --auto --agent <identity>`, for that identity only."
+# Changed in 0.4.7 (findings 242 and 251): the finding clears once its paths are sealed by
+# anyone; when the identity has no live session (here: web-builder holds no claim) the
+# message says a human may seal it and the fix is `writ seal --paths <paths> --auto`. The
+# fixture now edits a.txt after its seal so the killed hook's edit is really unsealed.
 #
 # A project set up by `writ init -y` with one seal gets, dated after that setup
 # (records before the last finish or import are not reported), a hand written
@@ -14,7 +18,8 @@
 # (running): the last firing of this script's own live pid has a start and no
 # end, so the hook may still be running and doctor must say nothing. Records are
 # compact JSON, as the hook writes them. 0.4.5 has no
-# hook_killed check: checks 1 to 5 fail there.
+# hook_killed check: checks 1 to 5 fail there. On 0.4.6 checks 3, 4 and 8 fail (the 213
+# fix line); on 0.4.7 builds before 242 landed, the old fixture (a.txt unedited) failed 1 to 4.
 #
 # Usage: killed_hook.sh [WRIT_BIN] [SCRATCH_DIR]
 set -uo pipefail
@@ -54,6 +59,10 @@ def project(name):
     (root / "a.txt").write_text("a\n")
     run(root, WRIT, "seal", "-s", "one", "--paths", "a.txt")
     time.sleep(1.5)   # the records below are dated after setup (the import counts as a finish)
+    # The killed hook's edit: a.txt changed after its seal and never sealed. Since 242
+    # (0.4.7) hook_killed clears once its path is sealed; without this edit a.txt matches
+    # its seal and there is nothing for the finding to report.
+    (root / "a.txt").write_text("a\nedited by the killed hook\n")
     return root
 
 def ts(ago):
@@ -104,13 +113,20 @@ msg = k[0].get("message", "") if k else ""
 chk("2 message says 'hook killed before it finished' and names the tool and the identity",
     all(w in msg for w in ("hook killed before it finished", "Bash", "web-builder")), msg)
 fix = k[0].get("fix_command") if k else None
-chk("3 fix is the missing seal for that identity: writ seal --paths a.txt --auto --agent web-builder",
-    fix == "writ seal --paths a.txt --auto --agent web-builder", repr(fix))
-chk("4 the fix is for that identity only (anyone_may_fix false, needs_human false)",
-    bool(k) and k[0].get("anyone_may_fix") is False and k[0].get("needs_human") is False,
-    json.dumps(k[0] if k else {})[:300])
+# 0.4.7 (242): web-builder has no live session (no claim), so the fix is the missing seal
+# a person can paste, without --agent, and the message says a human may seal it.
+chk("3 fix is the missing seal a person can paste: writ seal --paths a.txt --auto",
+    fix == "writ seal --paths a.txt --auto", repr(fix))
+chk("4 the fix is for a human or that identity (anyone_may_fix false, needs_human false), message says a human may seal it",
+    bool(k) and k[0].get("anyone_may_fix") is False and k[0].get("needs_human") is False
+    and "a human may" in msg, json.dumps(k[0] if k else {})[:300])
 chk("5 doctor exits 1 on the finding", rc == 1, f"rc {rc}")
 chk("6 doctor leaves hooks.log as it was", log.read_bytes() == before)
+if fix:
+    run(r1, "sh", "-c", fix)
+rc8, v8 = doctor(r1)
+chk("8 running the printed fix as a person clears hook_killed (242: cleared once the path is sealed)",
+    bool(fix) and not killed(v8), json.dumps(killed(v8))[:300])
 
 # Shape 2: a live pid's (this process's) last firing has a start and no end: still running.
 r2 = project("running")

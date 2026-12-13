@@ -98,8 +98,12 @@ chk "3 JSON has every number, the binary (path, version, sha256) and the date" '
 all(isinstance(r.get(k), (int, float)) and r[k] > 0 for k in (\"context_ms\",\"doctor_fast_ms\",\"survival_full_ms\",\"survival_incremental_ms\",\"handoff_ms\"))
 and r[\"seal_ms\"][\"p50\"] > 0 and r[\"seal_ms\"][\"max\"] >= r[\"seal_ms\"][\"p50\"]
 and all(r[\"binary\"].get(k) for k in (\"path\",\"version\",\"sha256\")) and r.get(\"date\")"'
-chk "4 counts: agents == specs == $N, seals == $((N*K)), store_ok" \
-    'rc_json "$D/run.json" "r[\"agents\"] == r[\"specs\"] == $N and r[\"seals\"] == $((N*K)) and r[\"store_ok\"] is True"'
+# fleet_bench.py makes one seal more than N x K: after the edit seals it appends "one more"
+# to fleet-00's first file and seals it, to time the incremental survival run. So the count
+# is N*K + 1 (21 for 5 x 4). Through 0.4.6 this check said N*K and failed on every build
+# including brew 0.4.6 (Bri, 2026-12-13); the bench was not changed.
+chk "4 counts: agents == specs == $N, seals == $((N*K + 1)) (N x K plus the bench's own incremental survival seal), store_ok" \
+    'rc_json "$D/run.json" "r[\"agents\"] == r[\"specs\"] == $N and r[\"seals\"] == $((N*K + 1)) and r[\"store_ok\"] is True"'
 chk "5 stdout names the binary and prints each number" \
     'grep -qF "$("$W" --version | awk "{print \$2}")" "$D/stdout.txt" && grep -qiE "seal.*p50" "$D/stdout.txt" && grep -qi survival "$D/stdout.txt"'
 if [ -n "$PUB" ]; then

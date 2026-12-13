@@ -75,17 +75,46 @@ def run(args: list, cwd: Path, **kw) -> subprocess.CompletedProcess:
     return subprocess.run(args, cwd=cwd, capture_output=True, text=True, check=True, **kw)
 
 
+# The roundtrip kit's "python-api" scaffold (TEAM_WRIT_DOCS/testing/roundtrip/scaffolds.py),
+# vendored byte for byte so the kit and the release checks that use it (breaks.py prepare,
+# bench/release_checks/doctor_seal_refused.sh) run from any checkout, CI included, not only
+# from one that sits beside TEAM_WRIT_DOCS.
+PYTHON_API_SCAFFOLD = {
+    "app.py": (
+        "from flask import Flask\n\n"
+        "app = Flask(__name__)\n\n"
+        "@app.route(\"/\")\n"
+        "def index():\n"
+        "    return {\"status\": \"ok\"}\n\n"
+        "if __name__ == \"__main__\":\n"
+        "    app.run(debug=True)\n"
+    ),
+    "models.py": (
+        "class User:\n"
+        "    def __init__(self, name: str, email: str):\n"
+        "        self.name = name\n"
+        "        self.email = email\n"
+    ),
+    "requirements.txt": "flask>=3.0\npytest>=8.0\n",
+    "README.md": "# API Project\n\nA simple Flask API.\n",
+    ".gitignore": "__pycache__/\n*.pyc\n.env\nvenv/\n",
+}
+
+
+def python_api_scaffold(repo: Path) -> None:
+    """Write the python-api scaffold's five files into repo."""
+    for rel, text in PYTHON_API_SCAFFOLD.items():
+        (repo / rel).write_text(text)
+
+
 def build_repo(repo: Path) -> None:
     """A small Python web API with three commits: the roundtrip python-api
     scaffold, then a health route, then a test for it."""
-    scaffolds = REPO_ROOT.parent / "TEAM_WRIT_DOCS" / "testing" / "roundtrip"
-    sys.path.insert(0, str(scaffolds))
-    from scaffolds import get_scaffold  # noqa: E402
     repo.mkdir(parents=True)
     run(["git", "init", "-q", "-b", "main"], repo)
     run(["git", "config", "user.email", FIXTURE], repo)
     run(["git", "config", "user.name", "fixture"], repo)
-    get_scaffold("python-api")(repo)
+    python_api_scaffold(repo)
     run(["git", "add", "-A"], repo)
     run(["git", "commit", "-qm", "initial api"], repo)
     (repo / "README.md").write_text(

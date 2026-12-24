@@ -3321,100 +3321,28 @@ impl SurvivalRun {
     }
 }
 
-/// Every seal the store's history reaches, as [`crate::Repository::log_all`]
-/// walks it (the global chain, each spec head, the archived merge tips),
-/// with two differences: a walk stops at a seal already collected (its
-/// ancestors were collected by the walk that reached it), and a seal
-/// missing from the store ends its walk and is returned in the second list
-/// instead of failing the run (finding 261: after `gc run --committed`).
+/// Every seal the store's history reaches, and the ids of seals it names
+/// that the store no longer holds (finding 261: after `gc run --committed`):
+/// [`crate::Repository::log_all_with_missing`] (finding 262 made the two one
+/// walk).
 pub fn store_seals(repo: &crate::Repository) -> crate::error::WritResult<(Vec<Seal>, Vec<String>)> {
-    use crate::error::WritError;
-    let ws = repo
-        .writ_dir()
-        .join("workspaces")
-        .join(repo.active_workspace());
-    let read_tip = |p: &std::path::Path| -> crate::error::WritResult<Option<String>> {
-        let t = std::fs::read_to_string(p)?;
-        let t = t.trim();
-        Ok((!t.is_empty()).then(|| t.to_string()))
-    };
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut all: Vec<Seal> = Vec::new();
-    let mut missing: Vec<String> = Vec::new();
-    let mut walk = |tip: Option<String>,
-                    seen: &mut HashSet<String>,
-                    all: &mut Vec<Seal>|
-     -> crate::error::WritResult<()> {
-        let mut current = tip;
-        while let Some(id) = current {
-            if !seen.insert(id.clone()) {
-                break;
-            }
-            match repo.load_seal(&id) {
-                Ok(seal) => {
-                    current = seal.parent.clone();
-                    all.push(seal);
-                }
-                Err(WritError::ObjectNotFound(_)) => {
-                    missing.push(id);
-                    break;
-                }
-                Err(e) => return Err(e),
-            }
-        }
-        Ok(())
-    };
-    walk(read_tip(&ws.join("HEAD"))?, &mut seen, &mut all)?;
-    let heads = ws.join("heads");
-    if heads.exists() {
-        let mut names: Vec<String> = std::fs::read_dir(&heads)?
-            .filter_map(|e| e.ok())
-            .map(|e| e.file_name().to_string_lossy().to_string())
-            .filter(|n| !n.ends_with(".tmp"))
-            .collect();
-        names.sort();
-        for name in names {
-            let spec = match repo.resolve_spec(&name) {
-                Ok(s) => s,
-                Err(WritError::SpecNotFound(_)) => continue,
-                Err(e) => return Err(e),
-            };
-            let head = ws.join("heads").join(&spec.id);
-            let tip = if head.exists() {
-                read_tip(&head)?
-            } else {
-                None
-            };
-            walk(tip, &mut seen, &mut all)?;
-        }
+    repo.log_all_with_missing()
+}
+
+/// Ruling on 261 and 262: ids of seals `gc run --committed` archived, from
+/// `.writ/gc-log.jsonl` (one JSON record per line, `id` field). A line that
+/// cannot be read names nothing.
+pub fn gc_archived_ids(repo: &crate::Repository) -> HashSet<String> {
+    #[derive(Deserialize)]
+    struct Archived {
+        id: String,
     }
-    let merged = ws.join("merged-heads");
-    if merged.exists() {
-        for line in std::fs::read_to_string(&merged)?.lines() {
-            let tip = line.trim();
-            if tip.is_empty() || seen.contains(tip) {
-                continue;
-            }
-            // As log_all: an archived tip that cannot be read ends quietly.
-            let mut current = Some(tip.to_string());
-            while let Some(id) = current {
-                if !seen.insert(id.clone()) {
-                    break;
-                }
-                match repo.load_seal(&id) {
-                    Ok(seal) => {
-                        current = seal.parent.clone();
-                        all.push(seal);
-                    }
-                    Err(_) => break,
-                }
-            }
-        }
-    }
-    all.sort_by_key(|s| std::cmp::Reverse(s.timestamp));
-    missing.sort();
-    missing.dedup();
-    Ok((all, missing))
+    std::fs::read_to_string(repo.writ_dir().join("gc-log.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Archived>(l).ok())
+        .map(|a| a.id)
+        .collect()
 }
 
 /// Finding 260: the anchor of the last green, note free run, or why it
@@ -3427,6 +3355,7 @@ fn usable_anchor(
     seals_now: &[String],
     committed_now: &[String],
     has_head: bool,
+    gc_known: &HashSet<String>,
 ) -> Result<SurvivalAnchor, String> {
     let Some(prev) = prev else {
         return Err(if SurvivalCache::path(repo).exists() {
@@ -3454,10 +3383,17 @@ fn usable_anchor(
         return Err("the accepted removals changed".to_string());
     }
     let now: HashSet<&str> = seals_now.iter().map(String::as_str).collect();
-    let gone = a.seals.iter().filter(|x| !now.contains(x.as_str())).count();
+    // A seal gc archived (gc-log.jsonl) is known: its spec was committed,
+    // and the anchor's record of what that spec relied on still holds. Only
+    // a seal gone for no recorded reason voids the anchor.
+    let gone = a
+        .seals
+        .iter()
+        .filter(|x| !now.contains(x.as_str()) && !gc_known.contains(x.as_str()))
+        .count();
     if gone > 0 {
         return Err(format!(
-            "{gone} seal(s) the anchor saw are gone from the store (gc)"
+            "{gone} seal(s) the anchor saw are gone from the store and gc recorded no removal"
         ));
     }
     let now: HashSet<&str> = committed_now.iter().map(String::as_str).collect();
@@ -3496,6 +3432,7 @@ pub fn run_tier(repo: &crate::Repository) -> crate::error::WritResult<TierRun> {
     };
     let seals_now = seal_ids_on_disk(repo).unwrap_or_default();
     let has_head = cfg!(feature = "bridge") && repo.git_head_blobs(&[]).is_ok();
+    let gc_known = gc_archived_ids(repo);
     let anchor = usable_anchor(
         repo,
         prev.as_ref(),
@@ -3504,6 +3441,7 @@ pub fn run_tier(repo: &crate::Repository) -> crate::error::WritResult<TierRun> {
         &seals_now,
         &committed_now,
         has_head,
+        &gc_known,
     );
     let mut ids: Vec<String> = specs
         .iter()
@@ -3631,21 +3569,34 @@ pub fn run_tier(repo: &crate::Repository) -> crate::error::WritResult<TierRun> {
     };
     let mut info = info_notes(&report);
     // Finding 261: a seal the history names but the store no longer holds
-    // (`gc run --committed`) is a note on the verdict, never a crash.
-    if !missing.is_empty() {
+    // is a note on the verdict, never a crash. Ruling on 262: one gc
+    // archived (gc-log.jsonl) is known and only a note; one gone for no
+    // recorded reason means something was not checked.
+    let (known, unexplained): (Vec<&String>, Vec<&String>) = missing
+        .iter()
+        .partition(|id| gc_known.contains(id.as_str()));
+    if !known.is_empty() {
         info.push(format!(
-            "{} seal(s) named in the seal history are not in the store (removed by gc); survival checked the seals that remain",
-            missing.len()
+            "{} seal(s) removed by `gc run --committed` (recorded in .writ/gc-log.jsonl) are not in the store; survival checked the seals that remain",
+            known.len()
+        ));
+    }
+    if !unexplained.is_empty() {
+        info.push(format!(
+            "{} seal(s) named in the seal history are not in the store and gc recorded no removal; survival checked the seals that remain",
+            unexplained.len()
         ));
     }
     // CC ruling 260: a note that means something was not checked blocks the
     // anchor (a verdict that skipped a path has nothing reliable to record);
     // an attribution note would not. Every survival_info kind today is a
     // "not checked" kind: a sealed path git and writ both ignore (111) and
-    // seals gc removed (261). Attribution ("sealed earlier under <spec>",
+    // seals gone with no gc record (261), except the note on seals gc
+    // archived, which is known and does not block it (ruling on 262).
+    // Attribution ("sealed earlier under <spec>",
     // "in the file before the spec", blank) lives in the survival line of
     // finish and the receipt, never in survival_info.
-    let unchecked = !info.is_empty();
+    let unchecked = !info_notes(&report).is_empty() || !unexplained.is_empty();
     // A green run with no notes writes a new anchor; any other run keeps
     // the previous one (still valid: everything since is audited again).
     let mut anchor_key = match (&anchor, &prev) {

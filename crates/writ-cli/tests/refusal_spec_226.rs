@@ -563,3 +563,28 @@ fn g227_cli_seal_on_a_missing_spec_still_says_not_found() {
     assert!(!out.status.success());
     assert!(text(&out).contains("not found"), "{}", text(&out));
 }
+
+/// Guard (item 7 ruling on 227): a command that does not seal names the
+/// unreadable record neutrally, with the file and "could not be read", and
+/// never says "seal refused" or "spec not found".
+#[test]
+fn g227_non_seal_commands_name_the_unreadable_record_without_seal_refused() {
+    let p = unreadable("neutral");
+    for args in [
+        &["spec", "show", "s"][..],
+        &["spec", "done", "s", "--agent", ALPHA, "--no-seal"][..],
+    ] {
+        let out = p.writ(Who::Agent(ALPHA), args);
+        let t = text(&out);
+        assert!(!out.status.success(), "writ {args:?} refuses: {t}");
+        assert!(
+            t.contains("the record of spec 's' could not be read")
+                && t.contains(".writ/specs/s.json"),
+            "227: writ {args:?} names the record and the file: {t}"
+        );
+        assert!(
+            !t.contains("seal refused") && !t.contains("spec not found"),
+            "227: writ {args:?} is not a seal and the record exists: {t}"
+        );
+    }
+}

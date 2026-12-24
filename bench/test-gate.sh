@@ -196,9 +196,6 @@ EXPECTED_IGNORED = {
     "f136_info_note_on_a_committed_spec_survives_the_bound_in_both_tiers",  # 136 info variant (Haris)
     "repo::tests::f222_concurrent_seals_and_updates_lose_no_sealed_by",  # 222: fix built and held out of 0.4.6 (7% over the 50x5 line); remove when 222 proper lands
     # Sprint 8 (0.4.5), assertions before the code (Bri, harness-0-4-5); remove each as it lands.
-    # Sprint 11 (0.4.7) item 7, finding 236 (status_tty_236.rs, Bri, assert-236); remove when item 7 lands.
-    "f236_status_at_a_tty_prints_the_human_first_screen",  # 236 i
-    "f236_log_does_not_show_a_completed_specs_seal_as_in_progress_without_saying_when",  # 236 iii
     # Sprint 11 (0.4.7) item 18, finding 255 (finish_stages_255.rs, Bri, assert-255); remove when item 18 lands.
     "f255_a_gitignore_git_has_committed_is_not_pending_or_offered",  # 255
     "f255_dry_run_list_equals_the_files_finish_commits",  # 255
@@ -213,6 +210,12 @@ EXPECTED_IGNORED = {
     "f263_hook_edit_in_an_unignored_worktree_is_not_sealed",  # 263
     "f263_hooks_log_records_the_skip_with_its_own_reason",  # 263
     "f263_status_never_lists_a_worktree_or_ignored_path_as_pending",  # 263
+    # Sprint 11 (0.4.7) item 20, finding 270 (auto_spec_title_270.rs, Bri, assert-270); remove when item 20 lands.
+    "f270_auto_spec_title_is_the_work_not_the_prompt",  # 270
+    "f270_spec_done_summary_carries_no_prompt_text",  # 270
+    "f270_commit_subject_and_receipt_carry_no_prompt_text",  # 270
+    "f270_logs_and_status_carry_no_prompt_text",  # 270
+    "f270_spec_add_accepts_s_as_the_summary",  # 270
     # Sprint 11 (0.4.7) item 8, finding 233 (hook_resolver_233.rs, Bri, assert-233); remove when item 8 lands.
     "f233_settings_from_path_a_seal_the_first_edit_with_writ_only_at_path_b",  # 233
     "f233_every_hook_command_is_one_resolver_line_in_the_ruled_order",  # 233

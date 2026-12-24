@@ -388,20 +388,127 @@ fn f260_full_run_forced_when_accepted_removals_change() {
     });
 }
 
+/// `gc run --committed` on the fixture: removes alpha's committed seal and records it in
+/// `.writ/gc-log.jsonl`.
+fn gc_committed(p: &Project) {
+    let before = fs::read_dir(p.path(".writ/seals")).unwrap().count();
+    p.ok(
+        "human",
+        &["gc", "run", "--committed", "--keep-days", "0", "--yes"],
+    );
+    let after = fs::read_dir(p.path(".writ/seals")).unwrap().count();
+    assert!(
+        after < before,
+        "fixture: gc removed a seal ({before} to {after})"
+    );
+    assert!(
+        p.read(".writ/gc-log.jsonl").contains("\"id\""),
+        "fixture: gc recorded what it removed"
+    );
+}
+
+fn anchor_key(p: &Project) -> String {
+    serde_json::from_str::<Value>(&p.read(CACHE)).unwrap_or_default()["anchor_key"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn info(v: &Value) -> String {
+    v["survival_info"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+// Ruling on 261 and 262 (replaces f260_full_run_forced_when_a_seal_the_anchor_saw_is_gcd):
+// a seal gc archived is known, so the anchor still vouches for the rest.
 #[test]
-fn f260_full_run_forced_when_a_seal_the_anchor_saw_is_gcd() {
-    assert_forces_full("gc", "a gc that removed a committed spec's seals", |p| {
-        let before = fs::read_dir(p.path(".writ/seals")).unwrap().count();
-        p.ok(
-            "human",
-            &["gc", "run", "--committed", "--keep-days", "0", "--yes"],
-        );
-        let after = fs::read_dir(p.path(".writ/seals")).unwrap().count();
-        assert!(
-            after < before,
-            "fixture: gc removed a seal ({before} to {after})"
-        );
-    });
+fn f262_a_seal_gc_archived_is_known_the_run_stays_incremental_and_writes_the_anchor() {
+    let p = committed_and_open("gc-known");
+    let before = anchor_key(&p);
+    assert!(!before.is_empty(), "fixture: the green run wrote an anchor");
+    gc_committed(&p);
+    let v = p.survival();
+    let (kind, reason) = run_kind(&v);
+    assert_eq!(
+        kind, "incremental",
+        "262: a gc archived seal is known ({reason})"
+    );
+    assert!(verdict(&v).green, "262: {}", v["survival"]);
+    assert!(
+        info(&v).contains("gc-log.jsonl"),
+        "262: the removed seals are a note: {}",
+        info(&v)
+    );
+    let after = anchor_key(&p);
+    assert!(
+        !after.is_empty() && after != before,
+        "262: the run wrote a new anchor (before {before}, after {after})"
+    );
+    p.pause();
+    p.write("small.txt", "one\n");
+    p.seal("bob", "mid", "small.txt", &[]);
+    let (kind, reason) = run_kind(&p.survival());
+    assert_eq!(kind, "incremental", "262: and the next run too ({reason})");
+}
+
+#[test]
+fn f262_a_seal_gone_with_no_gc_record_forces_a_full_run_with_a_note_and_no_anchor() {
+    let p = committed_and_open("gc-unexplained");
+    let anchor = serde_json::from_str::<Value>(&p.read(ANCHOR)).unwrap();
+    let alpha: Vec<String> = serde_json::from_str::<Value>(&p.read(".writ/specs/sa.json")).unwrap()
+        ["sealed_by"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_str().unwrap().to_string())
+        .collect();
+    let gone = alpha
+        .iter()
+        .find(|id| anchor["seals"].as_array().unwrap().iter().any(|s| s == *id))
+        .expect("fixture: the anchor saw alpha's seal");
+    fs::remove_file(p.path(&format!(".writ/seals/{gone}.json"))).unwrap();
+    let v = p.survival();
+    let (kind, reason) = run_kind(&v);
+    assert_eq!(
+        kind, "full",
+        "262: an unexplained missing seal voids the anchor"
+    );
+    assert!(
+        reason.contains("no removal"),
+        "262: the reason says gc recorded no removal: {reason}"
+    );
+    assert!(
+        info(&v).contains("gc recorded no removal"),
+        "262: a note names it: {}",
+        info(&v)
+    );
+    assert!(
+        anchor_key(&p).is_empty(),
+        "262: a run that did not check everything leaves no anchor"
+    );
+}
+
+/// Finding 262: `writ log --all` lists what remains after `gc run --committed`.
+#[test]
+fn f262_log_all_after_gc_of_a_committed_seal_does_not_fail() {
+    let p = committed_and_open("log-all");
+    gc_committed(&p);
+    let out = p.writ("human", &["log", "--all", "--format", "json"]);
+    assert!(
+        out.status.success(),
+        "262: writ log --all after gc: {}",
+        text(&out)
+    );
+    assert!(
+        text(&out).contains("mid"),
+        "262: bob's open seal is still listed: {}",
+        text(&out)
+    );
 }
 
 #[test]

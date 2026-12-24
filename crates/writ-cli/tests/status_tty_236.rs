@@ -212,7 +212,6 @@ impl Project {
 
 #[cfg(unix)]
 #[test]
-#[ignore = "finding 236 i: writ status prints TOON to a person at a tty (0.4.7 item 7, Amis)"]
 fn f236_status_at_a_tty_prints_the_human_first_screen() {
     let p = Project::new("tty");
     let tty = p.writ_tty(&["status"], &[]);
@@ -255,7 +254,6 @@ fn g236_a_format_given_at_a_tty_wins() {
 // ── 236 iii ────────────────────────────────────────────────────────────
 
 #[test]
-#[ignore = "finding 236 iii: writ log shows a seal InProgress while its spec is complete (0.4.7 item 7, Amis)"]
 fn f236_log_does_not_show_a_completed_specs_seal_as_in_progress_without_saying_when() {
     let p = Project::new("log");
     let log = p.ok(None, &["log"]);

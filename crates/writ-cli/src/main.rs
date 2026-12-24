@@ -1427,6 +1427,9 @@ fn main() {
         process::exit(1);
     });
 
+    // Finding 227: only a seal says "seal refused" for an unreadable spec
+    // record; every other command names the record neutrally.
+    let is_seal = matches!(cli.command, Commands::Seal { .. });
     let result = match cli.command {
         Commands::Init {
             format,
@@ -1691,7 +1694,7 @@ fn main() {
             interval,
             format,
         } => {
-            let format = resolve_format(format.as_deref(), &cwd, "human");
+            let format = status_format(format.as_deref(), &cwd);
             cmd_status(
                 &cwd, completed, active, agent, spec, watch, interval, &format,
             )
@@ -2058,6 +2061,10 @@ fn main() {
             e.downcast_ref::<writ_core::error::WritError>()
                 .and_then(|w| w.foreign_lines_message())
         });
+        let own_lines = own_lines.or_else(|| {
+            e.downcast_ref::<writ_core::error::WritError>()
+                .and_then(|w| unreadable_record_message(w, is_seal))
+        });
         match own_lines {
             Some(msg) => eprintln!("{} {msg}", "error:".red().bold()),
             None => eprintln!("{} {e}", "error:".red().bold()),
@@ -2072,6 +2079,19 @@ fn main() {
 // ---------------------------------------------------------------------------
 // Shared CLI helpers
 // ---------------------------------------------------------------------------
+
+/// Finding 227 (ruling, item 7): the 218 text "seal refused: ..." is a
+/// seal's; any other command that meets an unreadable spec record (spec
+/// show, spec done, spec claim, ...) says only that the record could not be
+/// read, with the file and the error. None leaves the error as it is.
+fn unreadable_record_message(err: &writ_core::error::WritError, is_seal: bool) -> Option<String> {
+    match err {
+        writ_core::error::WritError::SpecUnreadable { spec_id, detail } if !is_seal => Some(
+            format!("the record of spec '{spec_id}' could not be read ({detail})"),
+        ),
+        _ => None,
+    }
+}
 
 /// The invoking command line, shell-quoted, with the binary shown as `writ`.
 fn current_command_line() -> String {
@@ -2093,6 +2113,46 @@ fn current_command_line() -> String {
 
 /// Resolve the effective output format using the full config resolution chain:
 /// CLI flag > WRIT_FORMAT env var > project config > global config > default.
+/// Finding 236 iii: a seal records the status it was sealed with. When its
+/// spec's status is now different, the log line says the recorded one is
+/// the status at seal time and names the spec's current one, so a done
+/// spec's seal does not read as still in progress.
+fn seal_status_note(sealed: &TaskStatus, spec: Option<&writ_core::spec::Spec>) -> String {
+    use writ_core::spec::SpecStatus;
+    let Some(spec) = spec else {
+        return String::new();
+    };
+    let same = matches!(
+        (sealed, &spec.status),
+        (TaskStatus::InProgress, SpecStatus::InProgress)
+            | (TaskStatus::Complete, SpecStatus::Complete)
+            | (TaskStatus::Blocked, SpecStatus::Blocked)
+    );
+    if same {
+        return String::new();
+    }
+    let now = match spec.status {
+        SpecStatus::Pending => "pending",
+        SpecStatus::InProgress => "in progress",
+        SpecStatus::Complete => "complete",
+        SpecStatus::Blocked => "blocked",
+    };
+    format!(" (at seal time; spec {} is now {now})", spec.id)
+}
+
+/// Finding 236 i: `writ status` at a terminal is for a person. With no
+/// `--format` flag and no `WRIT_FORMAT`, a terminal gets the human layout;
+/// the project's `[output] format` (which `writ init` writes for every
+/// project) is a default for piped output, not a person's choice, so it
+/// applies only when stdout is not a terminal.
+fn status_format(explicit: Option<&str>, cwd: &Path) -> String {
+    let env_set = std::env::var("WRIT_FORMAT").is_ok_and(|v| !v.is_empty());
+    if explicit.is_none() && !env_set && std::io::stdout().is_terminal() {
+        return "human".to_string();
+    }
+    resolve_format(explicit, cwd, "human")
+}
+
 fn resolve_format(explicit: Option<&str>, cwd: &Path, fallback: &str) -> String {
     if let Some(f) = explicit {
         return f.to_string();
@@ -3904,11 +3964,14 @@ fn cmd_log(
                         .to_string()
                         .dimmed()
                 );
+                let spec = seal
+                    .spec_id
+                    .as_deref()
+                    .and_then(|id| repo.load_spec(id).ok());
                 if let Some(ref spec_id) = seal.spec_id {
-                    // Try to load the spec to show slug alongside ID
-                    let slug_part = repo
-                        .load_spec(spec_id)
-                        .ok()
+                    // Show the slug alongside the ID when the spec loads.
+                    let slug_part = spec
+                        .as_ref()
                         .filter(|s| !s.slug.is_empty())
                         .map(|s| format!("  {}", s.slug))
                         .unwrap_or_default();
@@ -3920,7 +3983,10 @@ fn cmd_log(
                     TaskStatus::Blocked => status_str.red(),
                     TaskStatus::InProgress => status_str.yellow(),
                 };
-                println!("  status:  {colored_status}");
+                println!(
+                    "  status:  {colored_status}{}",
+                    seal_status_note(&seal.status, spec.as_ref()).dimmed()
+                );
                 println!("  summary: {}", seal.summary);
                 println!("  changes: {} file(s)", seal.changes.len());
                 if !seal.warnings.is_empty() {

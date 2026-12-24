@@ -4727,86 +4727,86 @@ impl Repository {
             total_deletions,
         })
     }
-
-    /// Unified log across ALL heads (global + spec branches), deduped.
-    ///
-    /// Walks global HEAD chain first, then each spec head. Seals already seen
-    /// (from the global chain or an earlier spec) are skipped. Result is sorted
-    /// newest-first by timestamp. Use this for a complete chronological view
-    /// of all work, including agents on diverged branches.
+    /// Every seal reachable from this workspace (global HEAD, each spec
+    /// head, archived pre-convergence tips), newest first. A seal the
+    /// history names but the store no longer holds (`gc run --committed`)
+    /// ends that walk quietly (finding 262); [`Self::log_all_with_missing`]
+    /// names them.
     pub fn log_all(&self) -> WritResult<Vec<Seal>> {
+        Ok(self.log_all_with_missing()?.0)
+    }
+
+    /// [`Self::log_all`], plus the ids of seals the history names that are
+    /// not in the store, sorted. Each walk stops at the first seal already
+    /// collected, so shared ancestry is read once (item 11).
+    pub fn log_all_with_missing(&self) -> WritResult<(Vec<Seal>, Vec<String>)> {
         let mut seen: HashSet<String> = HashSet::new();
         let mut all_seals: Vec<Seal> = Vec::new();
+        let mut missing: Vec<String> = Vec::new();
+        // `quiet`: any other read error ends the walk too (archived tips).
+        let mut walk = |tip: Option<String>, all: &mut Vec<Seal>, quiet: bool| -> WritResult<()> {
+            let mut current = tip;
+            while let Some(id) = current {
+                if !seen.insert(id.clone()) {
+                    break;
+                }
+                match self.load_seal(&id) {
+                    Ok(seal) => {
+                        current = seal.parent.clone();
+                        all.push(seal);
+                    }
+                    Err(WritError::ObjectNotFound(_)) => {
+                        missing.push(id);
+                        break;
+                    }
+                    Err(_) if quiet => break,
+                    Err(e) => return Err(e),
+                }
+            }
+            Ok(())
+        };
 
-        // 1. Walk global HEAD chain.
-        let head_seals = self.log()?;
-        for seal in head_seals {
-            seen.insert(seal.id.clone());
-            all_seals.push(seal);
-        }
+        // 1. The global HEAD chain.
+        walk(self.read_head()?, &mut all_seals, false)?;
 
-        // 2. Walk each spec head chain, adding unseen seals.
+        // 2. Each spec head chain.
         let heads_dir = self.workspace_dir().join("heads");
         if heads_dir.exists() {
             let mut spec_ids: Vec<String> = Vec::new();
             for entry in fs::read_dir(&heads_dir)? {
-                let entry = entry?;
-                let name = entry.file_name().to_string_lossy().to_string();
-                // Finding 179: a head mid atomic write is `<id>.tmp`; it is
-                // not a spec.
-                if name.ends_with(".tmp") {
-                    continue;
+                let name = entry?.file_name().to_string_lossy().to_string();
+                // Finding 179: a head mid atomic write is `<id>.tmp`.
+                if !name.ends_with(".tmp") {
+                    spec_ids.push(name);
                 }
-                spec_ids.push(name);
             }
             spec_ids.sort();
-
             for spec_id in spec_ids {
                 // Finding 179: a spec gone between listing and reading is
                 // absent, not an error.
-                let branch_seals = match self.spec_log(&spec_id) {
+                let resolved = match self.resolve_spec(&spec_id) {
                     Ok(s) => s,
                     Err(WritError::SpecNotFound(_)) => continue,
                     Err(e) => return Err(e),
                 };
-                for seal in branch_seals {
-                    if seen.insert(seal.id.clone()) {
-                        all_seals.push(seal);
-                    }
-                }
+                walk(self.read_spec_head(&resolved.id)?, &mut all_seals, false)?;
             }
         }
 
-        // 3. Walk archived pre-convergence branch tips. These chains were
-        //    orphaned when apply_convergence advanced spec heads, but the
-        //    seals still exist in the object store.
+        // 3. Archived pre-convergence branch tips: chains orphaned when
+        //    apply_convergence advanced spec heads.
         let merged_heads_path = self.workspace_dir().join("merged-heads");
         if merged_heads_path.exists() {
             let contents = fs::read_to_string(&merged_heads_path)?;
-            for line in contents.lines() {
-                let tip = line.trim();
-                if tip.is_empty() || seen.contains(tip) {
-                    continue;
-                }
-                let mut current: Option<String> = Some(tip.to_string());
-                while let Some(seal_id) = current {
-                    if !seen.insert(seal_id.clone()) {
-                        break;
-                    }
-                    match self.load_seal(&seal_id) {
-                        Ok(seal) => {
-                            current = seal.parent.clone();
-                            all_seals.push(seal);
-                        }
-                        Err(_) => break,
-                    }
-                }
+            for tip in contents.lines().map(str::trim).filter(|l| !l.is_empty()) {
+                walk(Some(tip.to_string()), &mut all_seals, true)?;
             }
         }
 
-        // Sort newest-first by timestamp.
         all_seals.sort_by_key(|s| std::cmp::Reverse(s.timestamp));
-        Ok(all_seals)
+        missing.sort();
+        missing.dedup();
+        Ok((all_seals, missing))
     }
 
     /// Build per-agent activity summaries from seal history.
@@ -23628,6 +23628,82 @@ mod log_all_tests {
 
         let all = repo.log_all().unwrap();
         assert_eq!(all.len(), 1, "deduplication should prevent double-counting");
+    }
+
+    /// Finding 262: a seal `gc run --committed` removed is named, never an
+    /// error; the seals before and after it on the chain are still listed.
+    #[test]
+    fn f262_log_all_reports_a_removed_seal_and_never_fails() {
+        let dir = tempdir().unwrap();
+        let repo = Repository::init(dir.path()).unwrap();
+        repo.add_spec(&Spec::new("alpha".into(), "Alpha".into(), "".into()))
+            .unwrap();
+        let mut ids = Vec::new();
+        for (i, text) in ["a1", "a2", "a3"].iter().enumerate() {
+            std::fs::write(dir.path().join("a.txt"), text).unwrap();
+            let s = repo
+                .seal(
+                    agent("dev"),
+                    format!("seal {i}"),
+                    Some("alpha".into()),
+                    TaskStatus::InProgress,
+                    Verification::default(),
+                    false,
+                )
+                .unwrap();
+            ids.push(s.id);
+        }
+        std::fs::remove_file(
+            dir.path()
+                .join(".writ/seals")
+                .join(format!("{}.json", ids[1])),
+        )
+        .unwrap();
+
+        let all = repo
+            .log_all()
+            .expect("262: log_all never fails on a removed seal");
+        let got: Vec<&str> = all.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(got, vec![ids[2].as_str()], "262: the newer seal is listed");
+        let (seals, missing) = repo.log_all_with_missing().unwrap();
+        assert_eq!(seals.len(), 1);
+        assert_eq!(
+            missing,
+            vec![ids[1].clone()],
+            "262: the removed seal is named"
+        );
+    }
+
+    /// The walk stops at the first seal already collected, so shared
+    /// ancestry is read once (item 11: 30,641 reads for 773 seals before).
+    #[test]
+    fn f262_log_all_collects_each_seal_once_across_heads() {
+        let dir = tempdir().unwrap();
+        let repo = Repository::init(dir.path()).unwrap();
+        for id in ["alpha", "beta"] {
+            repo.add_spec(&Spec::new(id.into(), id.into(), "".into()))
+                .unwrap();
+        }
+        for (spec, file) in [("alpha", "a"), ("beta", "b"), ("alpha", "c"), ("beta", "d")] {
+            std::fs::write(dir.path().join(format!("{file}.txt")), file).unwrap();
+            repo.seal_all_pending(
+                agent(spec),
+                format!("{spec} {file}"),
+                Some(spec.into()),
+                TaskStatus::InProgress,
+                Verification::default(),
+                false,
+            )
+            .unwrap();
+        }
+        let (seals, missing) = repo.log_all_with_missing().unwrap();
+        assert!(missing.is_empty());
+        let mut ids: Vec<&str> = seals.iter().map(|s| s.id.as_str()).collect();
+        let n = ids.len();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), n, "no seal listed twice");
+        assert_eq!(n, 4);
     }
 
     #[test]

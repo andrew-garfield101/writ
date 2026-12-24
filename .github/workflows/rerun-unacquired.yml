@@ -1,0 +1,61 @@
+# Reruns a finished CI run whose only non-success jobs are ones GitHub never gave a runner; a job that ran any step never qualifies.
+#
+# Why (2026-12-23): runs 51468373385 and 51475116392 lost every macos-15 job to
+# GitHub's queue: cancelled after 900 s with runner_id 0, no steps, and the
+# annotation "The job was not acquired by Runner of type hosted even after
+# multiple attempts" ("Due to capacity constraints, jobs targeting macOS arm64
+# runners may experience longer queue times"). Nothing in ci.yml cancels
+# (no concurrency, no timeout-minutes); evidence in TEAM_WRIT_DOCS
+# evidence/0.4.7-ci-macos-capacity/.
+#
+# A job qualifies only if ALL four hold: conclusion cancelled, runner_id 0,
+# zero steps, and that exact annotation on its check run. The run is rerun only
+# if EVERY non-success job qualifies, so a real failure anywhere in the run
+# (a test, a timeout, a hang: all have a runner and steps) blocks the rerun and
+# stays red, and a run a person cancelled while queued (no annotation) stays
+# cancelled. At most 2 automatic reruns per run: attempt 3 is the last. Each
+# rerun is a new, visible attempt, and this workflow's log names the jobs.
+#
+# Runs from the default branch's copy of this file (workflow_run). Default
+# token only, no secrets: actions: write for rerun-failed-jobs, checks: read for
+# annotations. ubuntu-24.04 ships gh and jq.
+name: Rerun unacquired jobs
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+
+jobs:
+  rerun:
+    if: github.event.workflow_run.conclusion == 'cancelled' || github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Rerun if every non-success job was never acquired
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$ATTEMPT" -ge 3 ]; then echo "attempt $ATTEMPT: no more automatic reruns"; exit 0; fi
+          jobs=$(gh api "repos/$REPO/actions/runs/$RUN/attempts/$ATTEMPT/jobs?per_page=100")
+          bad=$(jq -c '[.jobs[] | select(.conclusion != "success" and .conclusion != "skipped")]' <<<"$jobs")
+          echo "non-success jobs: $(jq -r 'map(.name) | join(", ")' <<<"$bad")"
+          n_bad=$(jq length <<<"$bad")
+          n_unacq=0
+          for id in $(jq -r '.[] | select(.conclusion=="cancelled" and .runner_id==0 and (.steps|length)==0) | .id' <<<"$bad"); do
+            if gh api "repos/$REPO/check-runs/$id/annotations" --jq '.[].message' \
+                 | grep -qF 'was not acquired by Runner of type hosted'; then n_unacq=$((n_unacq+1)); fi
+          done
+          echo "unacquired: $n_unacq of $n_bad"
+          if [ "$n_bad" -eq 0 ] || [ "$n_unacq" -ne "$n_bad" ]; then echo "not rerunning"; exit 0; fi
+          gh api -X POST "repos/$REPO/actions/runs/$RUN/rerun-failed-jobs"
+          echo "::notice::reran $n_unacq unacquired job(s) of run $RUN (attempt $ATTEMPT -> $((ATTEMPT+1)))"

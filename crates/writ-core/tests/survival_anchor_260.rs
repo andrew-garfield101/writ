@@ -1,6 +1,7 @@
-//! Findings 260 and 261 (0.4.7 item 11): the seal walk the survival tier uses.
-//! `store_seals` collects the same seals as `Repository::log_all` (stopping each walk at
-//! a seal already collected), and a seal gc removed is reported, not a failure.
+//! Findings 260, 261 and 262: the seal walk the survival tier uses.
+//! `store_seals` collects the same seals as `Repository::log_all` (one walk since 262,
+//! stopping at a seal already collected), and a seal gc removed is reported, not a
+//! failure, by both.
 //! The CLI scenarios (anchor, run kinds, forced full runs) are Bri's, in
 //! `crates/writ-cli/tests/survival_260.rs`.
 
@@ -10,7 +11,6 @@ use std::fs;
 use tempfile::tempdir;
 
 use writ_core::convergence::survival::store_seals;
-use writ_core::error::WritError;
 use writ_core::seal::{AgentIdentity, AgentType, TaskStatus, Verification};
 use writ_core::spec::Spec;
 use writ_core::Repository;
@@ -71,10 +71,10 @@ fn f261_a_seal_gc_removed_is_reported_not_a_failure() {
     // The first round's seal of sb: later seals of every spec descend from it.
     let gone = &ids[1];
     fs::remove_file(repo.writ_dir().join("seals").join(format!("{gone}.json"))).unwrap();
-    assert!(
-        matches!(repo.log_all(), Err(WritError::ObjectNotFound(_))),
-        "fixture: log_all fails on the removed seal"
-    );
+    // Finding 262: log_all no longer fails either; it lists the same seals.
+    let listed = repo
+        .log_all()
+        .expect("262: log_all never fails on a removed seal");
     let (seals, missing) = store_seals(&repo).unwrap();
     assert_eq!(missing, vec![gone.clone()]);
     assert!(!id_set(&seals).contains(gone));
@@ -82,4 +82,9 @@ fn f261_a_seal_gc_removed_is_reported_not_a_failure() {
     for id in &ids[2..] {
         assert!(id_set(&seals).contains(id), "{id} still collected");
     }
+    assert_eq!(
+        id_set(&listed),
+        id_set(&seals),
+        "262: log_all lists the same seals"
+    );
 }

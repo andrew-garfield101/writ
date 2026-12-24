@@ -216,13 +216,6 @@ EXPECTED_IGNORED = {
     "f270_commit_subject_and_receipt_carry_no_prompt_text",  # 270
     "f270_logs_and_status_carry_no_prompt_text",  # 270
     "f270_spec_add_accepts_s_as_the_summary",  # 270
-    # Sprint 11 (0.4.7) item 8, finding 233 (hook_resolver_233.rs, Bri, assert-233); remove when item 8 lands.
-    "f233_settings_from_path_a_seal_the_first_edit_with_writ_only_at_path_b",  # 233
-    "f233_every_hook_command_is_one_resolver_line_in_the_ruled_order",  # 233
-    "f233_with_no_writ_found_the_hook_exits_0_with_one_stderr_line",  # 233
-    "f233_writ_bin_wins_over_a_writ_on_path",  # 233
-    "f233_doctor_reads_the_resolver_form_as_current",  # 233
-    "f233_a_rerun_of_init_rewrites_an_old_pinned_command_to_the_resolver",  # 233
 }
 # Gate checks waiting on an implementation: reported, not failed, and a
 # problem once they pass (remove the entry then), like EXPECTED_IGNORED.

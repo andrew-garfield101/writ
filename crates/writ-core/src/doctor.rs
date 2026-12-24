@@ -286,6 +286,10 @@ pub struct DoctorReport {
     /// `clean`, the exit code or "safe to finish".
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub info: Vec<String>,
+    /// Finding 233: the hooks here would run a writ of another version than
+    /// the one running doctor (a note, like `info`: never a finding).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hooks: Option<String>,
     /// Check ids that ran, in order.
     pub checks_run: Vec<String>,
     pub findings: Vec<DoctorFinding>,
@@ -325,6 +329,7 @@ impl DoctorReport {
             survival_info: Vec::new(),
             survival_run: None,
             info: Vec::new(),
+            hooks: None,
             checks_run,
             clean: findings.is_empty(),
             findings,
@@ -632,6 +637,7 @@ pub fn run(repo: &Repository) -> WritResult<DoctorReport> {
         .info
         .extend(watch_line(repo.writ_dir(), &specs, &refusals));
     report.info.extend(tracked_hidden_line(repo.root()));
+    report.hooks = crate::hooks::hooks_run_other_writ(repo.root());
     apply_survival_state(repo, &mut report);
     report.next_action = next_action(&report.findings, &specs);
     Ok(report)

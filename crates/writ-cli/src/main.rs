@@ -3870,6 +3870,28 @@ fn print_nothing_in_scope(
     print_left_out(scope, spec_id, summary, agent_id, done);
 }
 
+/// Finding 262: one stderr line per kind of seal `writ log --all` could
+/// not read: removed by `gc run --committed` (recorded in
+/// `.writ/gc-log.jsonl`), or gone with no gc record.
+fn print_missing_seals_note(repo: &Repository, missing: &[String]) {
+    if missing.is_empty() {
+        return;
+    }
+    let gc = writ_core::convergence::survival::gc_archived_ids(repo);
+    let known = missing.iter().filter(|id| gc.contains(id.as_str())).count();
+    if known > 0 {
+        eprintln!(
+            "note: {known} seal(s) the history names were removed by `writ gc run --committed` (recorded in .writ/gc-log.jsonl); listing the seals that remain"
+        );
+    }
+    if missing.len() > known {
+        eprintln!(
+            "note: {} seal(s) the history names are not in the store and gc recorded no removal; listing the seals that remain",
+            missing.len() - known
+        );
+    }
+}
+
 fn cmd_log(
     cwd: &Path,
     format: &str,
@@ -3880,7 +3902,13 @@ fn cmd_log(
     let repo = Repository::open_from_dir(cwd)?;
     let mut seals = match (&spec, all) {
         (Some(spec_id), _) => repo.spec_seals(spec_id)?,
-        (None, true) => repo.log_all()?,
+        (None, true) => {
+            // Finding 262: seals the history names that the store no longer
+            // holds are a note on stderr, never an error.
+            let (seals, missing) = repo.log_all_with_missing()?;
+            print_missing_seals_note(&repo, &missing);
+            seals
+        }
         (None, false) => repo.log()?,
     };
 
@@ -9884,7 +9912,7 @@ fn cmd_gc_committed(
         let out = serde_json::json!({
             "objects_pruned": result.objects_pruned,
             "bytes_freed": result.bytes_freed,
-            "seals_archived": result.transitions_applied.len(),
+            "seals_archived": result.seals_archived,
         });
         println!("{}", serde_json::to_string_pretty(&out)?);
         return Ok(());
@@ -9952,7 +9980,7 @@ fn cmd_gc_committed(
         "✓".green().bold(),
         result.objects_pruned,
         result.bytes_freed as f64 / 1_048_576.0,
-        result.transitions_applied.len(), // reusing for seal archive count
+        result.seals_archived,
     );
 
     Ok(())
@@ -11285,6 +11313,10 @@ fn print_doctor_human(report: &writ_core::doctor::DoctorReport) {
     for note in &report.info {
         println!();
         println!("  [{}] watch: {note}", "info".cyan());
+    }
+    if let Some(note) = &report.hooks {
+        println!();
+        println!("  [{}] {note}", "hooks".cyan());
     }
     if !report.next_action.is_empty() {
         println!();

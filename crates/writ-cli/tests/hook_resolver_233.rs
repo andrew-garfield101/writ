@@ -279,7 +279,6 @@ fn old_form() -> String {
 // ── (a) the exit test ──────────────────────────────────────────────────
 
 #[test]
-#[ignore = "finding 233: hooks pin writ init's absolute path (0.4.7 item 8, Amis)"]
 fn f233_settings_from_path_a_seal_the_first_edit_with_writ_only_at_path_b() {
     let m = Machines::new("exit");
     m.init_on_a();
@@ -310,7 +309,6 @@ fn f233_settings_from_path_a_seal_the_first_edit_with_writ_only_at_path_b() {
 // ── (b) one resolver line, in the ruled order ──────────────────────────
 
 #[test]
-#[ignore = "finding 233: hook commands are not the resolver line (0.4.7 item 8, Amis)"]
 fn f233_every_hook_command_is_one_resolver_line_in_the_ruled_order() {
     let m = Machines::new("shape");
     m.init_on_a();
@@ -337,7 +335,6 @@ fn f233_every_hook_command_is_one_resolver_line_in_the_ruled_order() {
 }
 
 #[test]
-#[ignore = "finding 233: with no writ found the hook is silent (0.4.7 item 8, Amis)"]
 fn f233_with_no_writ_found_the_hook_exits_0_with_one_stderr_line() {
     let m = Machines::new("none");
     m.init_on_a();
@@ -365,7 +362,6 @@ fn f233_with_no_writ_found_the_hook_exits_0_with_one_stderr_line() {
 // ── (c) WRIT_BIN wins ──────────────────────────────────────────────────
 
 #[test]
-#[ignore = "finding 233: the hook does not read WRIT_BIN (0.4.7 item 8, Amis)"]
 fn f233_writ_bin_wins_over_a_writ_on_path() {
     let m = Machines::new("writbin");
     m.init_on_a();
@@ -388,7 +384,6 @@ fn f233_writ_bin_wins_over_a_writ_on_path() {
 // ── (d) doctor reads the new form as current, the old as stale ─────────
 
 #[test]
-#[ignore = "finding 233: init does not write the resolver form (0.4.7 item 8, Amis)"]
 fn f233_doctor_reads_the_resolver_form_as_current() {
     let m = Machines::new("doctor-new");
     m.init_on_a();
@@ -461,7 +456,6 @@ fn g233_the_old_pinned_form_still_reads_as_stale() {
 // ── (e) a rerun of init migrates the old form ──────────────────────────
 
 #[test]
-#[ignore = "finding 233: a rerun of init writes a pinned path again (0.4.7 item 8, Amis)"]
 fn f233_a_rerun_of_init_rewrites_an_old_pinned_command_to_the_resolver() {
     let m = Machines::new("rerun");
     m.init_on_a();

@@ -1353,6 +1353,13 @@ pub struct LostLine {
     /// or `--force` (finding 42 variant B), if that is how it went.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub removed_by: Option<String>,
+    /// Finding 271: the line was judged against the survival anchor because
+    /// gc archived its spec's seals; `added_by` is the spec's newest gc
+    /// archived seal and this is how many more of its seals gc archived.
+    /// A `line` of 0 means the anchor's blob could not be read, so the text
+    /// is unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gc_more: Option<usize>,
 }
 
 /// Why a missing addition is not a loss.
@@ -2350,6 +2357,55 @@ fn store_before(
     }
 }
 
+/// Finding 272: the newest commit on HEAD's first-parent line at or before
+/// `at` whose blob of `path` is not one of `own` (the spec's own sealed
+/// versions), as text. None without git, when no such commit has the path,
+/// or for binary content.
+#[cfg(feature = "bridge")]
+fn git_text_before_own(
+    repo: &crate::Repository,
+    path: &str,
+    at: Option<chrono::DateTime<chrono::Utc>>,
+    own: &[&str],
+) -> Option<String> {
+    let g = git2::Repository::discover(repo.root()).ok()?;
+    let workdir = g.workdir()?.canonicalize().ok()?;
+    let prefix = repo
+        .root()
+        .canonicalize()
+        .ok()?
+        .strip_prefix(&workdir)
+        .ok()?
+        .join(path);
+    let mut commit = g.head().ok()?.peel_to_commit().ok()?;
+    if let Some(at) = at {
+        while commit.time().seconds() > at.timestamp() {
+            commit = commit.parent(0).ok()?;
+        }
+    }
+    loop {
+        let entry = commit.tree().ok()?.get_path(&prefix).ok()?;
+        let blob = g.find_blob(entry.id()).ok()?;
+        if crate::diff::is_binary(blob.content()) {
+            return None;
+        }
+        let text = String::from_utf8_lossy(blob.content()).into_owned();
+        if !own.contains(&text.as_str()) {
+            return Some(text);
+        }
+        commit = commit.parent(0).ok()?;
+    }
+}
+#[cfg(not(feature = "bridge"))]
+fn git_text_before_own(
+    _repo: &crate::Repository,
+    _path: &str,
+    _at: Option<chrono::DateTime<chrono::Utc>>,
+    _own: &[&str],
+) -> Option<String> {
+    None
+}
+
 fn audit_file(
     spec_rec: &crate::spec::Spec,
     spec_id: &str,
@@ -2414,15 +2470,26 @@ fn audit_file(
     // snapshot or git, not the empty file.
     let git_base = match v.first_old {
         Some(_) => None,
-        None => texts
-            .repo
-            .baseline_text_cached(
-                spec_rec,
-                path,
-                v.times.first().copied(),
-                &mut texts.baselines,
-            )?
-            .map(|t| std::rc::Rc::<str>::from(t.as_str())),
+        None => {
+            let first = v.times.first().copied();
+            let found =
+                texts
+                    .repo
+                    .baseline_text_cached(spec_rec, path, first, &mut texts.baselines)?;
+            // Finding 272: a base equal to one of the spec's own sealed
+            // versions was made from the spec's work (git commit times are
+            // whole seconds, so the finish commit of a seal made in the same
+            // second reads as "at or before" it). The base is the newest
+            // commit before that whose blob is not one of them.
+            let own: Vec<&str> = own_events.iter().map(|e| &*e.new).collect();
+            match found {
+                Some(t) if own.contains(&t.as_str()) => {
+                    git_text_before_own(texts.repo, path, first, &own)
+                }
+                other => other,
+            }
+            .map(|t| std::rc::Rc::<str>::from(t.as_str()))
+        }
     };
     let base = match v.first_old.as_deref() {
         Some(h) => texts
@@ -2717,6 +2784,7 @@ fn audit_file(
                         text: l.to_string(),
                         added_by: adder.get(l).map_or(String::new(), |s| s.to_string()),
                         removed_by: None,
+                        gc_more: None,
                     });
                 }
                 continue;
@@ -2853,6 +2921,7 @@ fn audit_file(
                 text: c.text,
                 added_by: c.added_by,
                 removed_by: c.removed_by,
+                gc_more: None,
             }),
         }
     }
@@ -2880,6 +2949,10 @@ pub struct SurvivalAnchor {
     /// Committed spec -> path -> lines its verdict relied on.
     pub relied:
         std::collections::BTreeMap<String, std::collections::BTreeMap<String, Vec<(u64, usize)>>>,
+    /// Finding 271: committed specs whose seals gc archived before any
+    /// anchor saw their lines: never judged, named in a note on every run.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unjudged: Vec<String>,
 }
 
 impl SurvivalAnchor {
@@ -3329,20 +3402,216 @@ pub fn store_seals(repo: &crate::Repository) -> crate::error::WritResult<(Vec<Se
     repo.log_all_with_missing()
 }
 
-/// Ruling on 261 and 262: ids of seals `gc run --committed` archived, from
-/// `.writ/gc-log.jsonl` (one JSON record per line, `id` field). A line that
-/// cannot be read names nothing.
-pub fn gc_archived_ids(repo: &crate::Repository) -> HashSet<String> {
-    #[derive(Deserialize)]
-    struct Archived {
-        id: String,
-    }
+/// A seal `gc run --committed` archived, as `.writ/gc-log.jsonl` records it.
+#[derive(Debug, Clone, Deserialize)]
+pub struct GcArchived {
+    pub id: String,
+    #[serde(default)]
+    pub spec_id: Option<String>,
+    #[serde(default)]
+    pub timestamp: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// Every record in `.writ/gc-log.jsonl`; a line that cannot be read names
+/// nothing.
+pub fn gc_archived(repo: &crate::Repository) -> Vec<GcArchived> {
     std::fs::read_to_string(repo.writ_dir().join("gc-log.jsonl"))
         .unwrap_or_default()
         .lines()
-        .filter_map(|l| serde_json::from_str::<Archived>(l).ok())
-        .map(|a| a.id)
+        .filter_map(|l| serde_json::from_str::<GcArchived>(l).ok())
         .collect()
+}
+
+/// Ruling on 261 and 262: ids of seals `gc run --committed` archived.
+pub fn gc_archived_ids(repo: &crate::Repository) -> HashSet<String> {
+    gc_archived(repo).into_iter().map(|a| a.id).collect()
+}
+
+/// Finding 271: a spec some of whose seals gc archived.
+#[derive(Debug, Clone)]
+struct GcSpec {
+    /// Every seal of the spec is gc archived.
+    all: bool,
+    /// The newest gc archived seal of the spec.
+    newest: String,
+    /// How many more of its seals gc archived.
+    more: usize,
+}
+
+/// Finding 271: specs with seals gc archived (gone from the store and
+/// recorded in gc-log.jsonl).
+fn gc_specs(
+    specs: &[crate::spec::Spec],
+    archived: &[GcArchived],
+    on_disk: &HashSet<&str>,
+) -> std::collections::BTreeMap<String, GcSpec> {
+    let by_id: HashMap<&str, &GcArchived> = archived.iter().map(|a| (a.id.as_str(), a)).collect();
+    let mut out = std::collections::BTreeMap::new();
+    for spec in specs.iter().filter(|s| !s.sealed_by.is_empty()) {
+        let gone: Vec<&GcArchived> = spec
+            .sealed_by
+            .iter()
+            .filter(|id| !on_disk.contains(id.as_str()))
+            .filter_map(|id| by_id.get(id.as_str()).copied())
+            .collect();
+        let Some(newest) = gone
+            .iter()
+            .max_by(|a, b| a.timestamp.cmp(&b.timestamp).then_with(|| a.id.cmp(&b.id)))
+        else {
+            continue;
+        };
+        out.insert(
+            spec.id.clone(),
+            GcSpec {
+                all: gone.len() == spec.sealed_by.len(),
+                newest: newest.id.clone(),
+                more: gone.len() - 1,
+            },
+        );
+    }
+    out
+}
+
+/// A git blob by id; None without git or when git no longer has it.
+#[cfg(feature = "bridge")]
+fn git_blob(repo: &crate::Repository, oid: &str) -> Option<Vec<u8>> {
+    let g = git2::Repository::discover(repo.root()).ok()?;
+    let blob = g.find_blob(git2::Oid::from_str(oid).ok()?).ok()?;
+    Some(blob.content().to_vec())
+}
+#[cfg(not(feature = "bridge"))]
+fn git_blob(_repo: &crate::Repository, _oid: &str) -> Option<Vec<u8>> {
+    None
+}
+
+fn key_counts(b: &[u8]) -> HashMap<u64, usize> {
+    let mut m = HashMap::new();
+    for l in String::from_utf8_lossy(b).lines() {
+        *m.entry(line_key(l)).or_default() += 1;
+    }
+    m
+}
+
+/// Finding 271: judge a committed spec whose seals gc archived against the
+/// lines the anchor recorded it relied on. A line HEAD holds fewer copies
+/// of than the anchor saw is lost, unless a seal in the store removed it
+/// while its recorded base held it. The text comes from the blob the
+/// anchor recorded for the path; when that blob cannot be read the loss is
+/// a count (line 0, no text).
+fn judge_from_anchor(
+    repo: &crate::Repository,
+    a: &SurvivalAnchor,
+    spec_id: &str,
+    g: &GcSpec,
+    history: &[Seal],
+) -> crate::error::WritResult<Vec<FileSurvival>> {
+    let Some(relied) = a.relied.get(spec_id) else {
+        return Ok(Vec::new());
+    };
+    let paths: Vec<String> = relied.keys().cloned().collect();
+    let head = repo.git_head_blobs(&paths)?;
+    let mut out = Vec::new();
+    for (path, lines) in relied {
+        let now = head.get(path).map(|b| key_counts(b)).unwrap_or_default();
+        let mut missing: Vec<(u64, usize)> = lines
+            .iter()
+            .filter_map(|(k, n)| {
+                let have = now.get(k).copied().unwrap_or(0);
+                (have < *n).then_some((*k, n - have))
+            })
+            .collect();
+        if missing.is_empty() {
+            out.push(FileSurvival {
+                path: path.clone(),
+                seal_id: g.newest.clone(),
+                status: FileAuditStatus::Checked,
+                checked: lines.iter().map(|(_, n)| n).sum(),
+                skipped: 0,
+                earlier: Default::default(),
+                lost: Vec::new(),
+                superseded: Vec::new(),
+                captured: Vec::new(),
+                relied: Vec::new(),
+            });
+            continue;
+        }
+        // Removal evidence: a seal whose recorded base held the line and
+        // whose new version holds fewer copies (or deleted the file).
+        let mut removed: HashSet<u64> = HashSet::new();
+        for seal in history {
+            for c in seal.changes.iter().filter(|c| &c.path == path) {
+                let Some(old) = c.old_hash.as_deref() else {
+                    continue;
+                };
+                let Ok(old) = repo.object_content(old) else {
+                    continue;
+                };
+                let old = key_counts(&old);
+                let new = match c.new_hash.as_deref() {
+                    Some(h) => repo
+                        .object_content(h)
+                        .map(|b| key_counts(&b))
+                        .unwrap_or_default(),
+                    None => HashMap::new(),
+                };
+                for (k, _) in &missing {
+                    if old.get(k).copied().unwrap_or(0) > new.get(k).copied().unwrap_or(0) {
+                        removed.insert(*k);
+                    }
+                }
+            }
+        }
+        missing.retain(|(k, _)| !removed.contains(k));
+        // The text, from the blob the anchor recorded for the path.
+        let text = a
+            .oids
+            .get(path)
+            .filter(|o| !o.is_empty())
+            .and_then(|o| git_blob(repo, o))
+            .map(|b| String::from_utf8_lossy(&b).into_owned());
+        let mut lost = Vec::new();
+        for (k, n) in &missing {
+            let at: Vec<(usize, &str)> = text
+                .as_deref()
+                .map(|t| {
+                    t.lines()
+                        .enumerate()
+                        .filter(|(_, l)| line_key(l) == *k)
+                        .map(|(i, l)| (i + 1, l))
+                        .collect()
+                })
+                .unwrap_or_default();
+            for c in 0..*n {
+                let (line, text) = at
+                    .len()
+                    .checked_sub(n - c)
+                    .and_then(|i| at.get(i))
+                    .map(|(i, l)| (*i, l.to_string()))
+                    .unwrap_or((0, String::new()));
+                lost.push(LostLine {
+                    line,
+                    text,
+                    added_by: g.newest.clone(),
+                    removed_by: None,
+                    gc_more: Some(g.more),
+                });
+            }
+        }
+        lost.sort_by_key(|l| l.line);
+        out.push(FileSurvival {
+            path: path.clone(),
+            seal_id: g.newest.clone(),
+            status: FileAuditStatus::Checked,
+            checked: lines.iter().map(|(_, n)| n).sum(),
+            skipped: 0,
+            earlier: Default::default(),
+            lost,
+            superseded: Vec::new(),
+            captured: Vec::new(),
+            relied: Vec::new(),
+        });
+    }
+    Ok(out)
 }
 
 /// Finding 260: the anchor of the last green, note free run, or why it
@@ -3401,6 +3670,58 @@ fn usable_anchor(
         return Err(format!("spec {id} is no longer committed"));
     }
     Ok(a)
+}
+
+/// Finding 271: add the lines judged against the anchor to the report,
+/// counting a line the spec's own audit already reported lost once.
+fn merge_judged(report: &mut AuditReport, spec_id: &str, files: Vec<FileSurvival>) {
+    if files.is_empty() {
+        return;
+    }
+    let i = match report.specs.iter().position(|s| s.spec_id == spec_id) {
+        Some(i) => i,
+        None => {
+            report.specs.push(SpecSurvival {
+                spec_id: spec_id.to_string(),
+                files: Vec::new(),
+                checked: 0,
+                lost: 0,
+                superseded: 0,
+            });
+            report.specs.sort_by(|a, b| a.spec_id.cmp(&b.spec_id));
+            report
+                .specs
+                .iter()
+                .position(|s| s.spec_id == spec_id)
+                .unwrap()
+        }
+    };
+    let spec = &mut report.specs[i];
+    for f in files {
+        let (lost, checked) = match spec.files.iter_mut().find(|x| x.path == f.path) {
+            Some(x) => {
+                let had: HashSet<u64> = x.lost.iter().map(|l| line_key(&l.text)).collect();
+                let new: Vec<LostLine> = f
+                    .lost
+                    .into_iter()
+                    .filter(|l| l.line == 0 || !had.contains(&line_key(&l.text)))
+                    .collect();
+                let n = new.len();
+                x.lost.extend(new);
+                (n, 0)
+            }
+            None => {
+                let n = f.lost.len();
+                let c = f.checked;
+                spec.files.push(f);
+                (n, c)
+            }
+        };
+        spec.lost += lost;
+        spec.checked += checked;
+        report.lost += lost;
+        report.checked += checked;
+    }
 }
 
 /// Run the survival tier: every spec not yet committed (against the
@@ -3542,6 +3863,29 @@ pub fn run_tier(repo: &crate::Repository) -> crate::error::WritResult<TierRun> {
         escalations = conv.escalations;
     }
     let (history, missing) = store_seals(repo)?;
+    // Finding 271: a committed spec whose seals gc archived has nothing in
+    // the store to audit. With an anchor that saw its lines, it is judged
+    // against them; with none, it is named in a note on every run.
+    let gc = {
+        let on_disk: HashSet<&str> = anchor_seals.iter().map(String::as_str).collect();
+        gc_specs(&specs, &gc_archived(repo), &on_disk)
+    };
+    let mut unjudged: Vec<String> = Vec::new();
+    for (id, g) in &gc {
+        if !committed_now.contains(id) {
+            continue;
+        }
+        let seen = anchor.as_ref().filter(|a| a.relied.contains_key(id));
+        match seen {
+            Some(a) if ids.contains(id) => {
+                let files = judge_from_anchor(repo, a, id, g, &history)?;
+                merge_judged(&mut report, id, files);
+            }
+            Some(_) => {}
+            None if g.all => unjudged.push(id.clone()),
+            None => {}
+        }
+    }
     let newest = history.into_iter().max_by_key(|s| s.timestamp);
     let mut paths: Vec<String> = report
         .specs
@@ -3579,6 +3923,12 @@ pub fn run_tier(repo: &crate::Repository) -> crate::error::WritResult<TierRun> {
         info.push(format!(
             "{} seal(s) removed by `gc run --committed` (recorded in .writ/gc-log.jsonl) are not in the store; survival checked the seals that remain",
             known.len()
+        ));
+    }
+    if !unjudged.is_empty() {
+        info.push(format!(
+            "{} specs' seals are gc archived; their lines were not checked",
+            unjudged.len()
         ));
     }
     if !unexplained.is_empty() {
@@ -3628,6 +3978,29 @@ pub fn run_tier(repo: &crate::Repository) -> crate::error::WritResult<TierRun> {
                 .collect();
             relied.insert(sp.spec_id.clone(), m);
         }
+        // Finding 271: a spec with gc archived seals keeps the lines an
+        // earlier anchor saw (its own audit can no longer see them); one
+        // no anchor saw is recorded as unjudged, with no lines.
+        for (id, g) in &gc {
+            match anchor.as_ref().and_then(|a| a.relied.get(id)) {
+                Some(prev) => {
+                    let e = relied.entry(id.clone()).or_default();
+                    for (path, lines) in prev {
+                        let cur = e.entry(path.clone()).or_default();
+                        for (k, n) in lines {
+                            match cur.iter_mut().find(|(ck, _)| ck == k) {
+                                Some(c) => c.1 = c.1.max(*n),
+                                None => cur.push((*k, *n)),
+                            }
+                        }
+                    }
+                }
+                None if g.all => {
+                    relied.remove(id);
+                }
+                None => {}
+            }
+        }
         let mut paths: Vec<&str> = relied
             .values()
             .flat_map(|m| m.keys().map(String::as_str))
@@ -3643,6 +4016,7 @@ pub fn run_tier(repo: &crate::Repository) -> crate::error::WritResult<TierRun> {
                 committed: committed_now.clone(),
                 oids: oids.into_iter().collect(),
                 relied,
+                unjudged: unjudged.clone(),
             }
             .save(repo);
         }
@@ -3793,6 +4167,23 @@ pub const MAX_LINES_SHOWN: usize = 5;
 
 /// One line naming a lost line and the seal that added it.
 pub fn describe_lost(path: &str, l: &LostLine) -> String {
+    // Finding 271: judged against the anchor; the adding seal was gc'd.
+    if let Some(more) = l.gc_more {
+        let what = if l.line == 0 {
+            format!("{path}: a sealed line whose text could not be read")
+        } else {
+            format!("{path}:{} {:?}", l.line, l.text)
+        };
+        let more = if more > 0 {
+            format!(", and {more} more")
+        } else {
+            String::new()
+        };
+        return format!(
+            "{what} (its spec's seal {} removed by gc{more}; judged against the last green run)",
+            short(&l.added_by)
+        );
+    }
     let mut s = format!(
         "{path}:{} {:?} (added by seal {}",
         l.line,
@@ -4829,5 +5220,112 @@ mod tests {
         // Restoring base text over another spec's edit is not evidence either.
         let a2 = "NEW\n}\n";
         assert_eq!(anchor_seal(base, a2, &["fn a() {\nX\n}\n"], base), None);
+    }
+
+    fn gc_lost(line: usize, text: &str, more: usize) -> LostLine {
+        LostLine {
+            line,
+            text: text.to_string(),
+            added_by: "abcdef0123456789".to_string(),
+            removed_by: None,
+            gc_more: Some(more),
+        }
+    }
+
+    #[test]
+    fn f271_a_line_judged_against_the_anchor_names_the_gc_archived_seal() {
+        let s = describe_lost("f.txt", &gc_lost(21, "alpha owns this line", 2));
+        assert!(s.contains("f.txt:21 \"alpha owns this line\""), "{s}");
+        assert!(
+            s.contains("seal abcdef012345 removed by gc, and 2 more"),
+            "{s}"
+        );
+        let s = describe_lost("f.txt", &gc_lost(21, "x", 0));
+        assert!(s.contains("removed by gc;"), "no 'and 0 more': {s}");
+        let s = describe_lost("f.txt", &gc_lost(0, "", 0));
+        assert!(
+            s.contains("a sealed line whose text could not be read"),
+            "{s}"
+        );
+    }
+
+    #[test]
+    fn f271_merged_judged_lines_count_once() {
+        let mut report = AuditReport {
+            against: Against::Auto,
+            specs: vec![SpecSurvival {
+                spec_id: "sa".into(),
+                files: vec![FileSurvival {
+                    path: "f.txt".into(),
+                    seal_id: "s1".into(),
+                    status: FileAuditStatus::Checked,
+                    checked: 1,
+                    skipped: 0,
+                    earlier: Default::default(),
+                    lost: vec![LostLine {
+                        line: 3,
+                        text: "kept by the audit".into(),
+                        added_by: "s1".into(),
+                        removed_by: None,
+                        gc_more: None,
+                    }],
+                    superseded: Vec::new(),
+                    captured: Vec::new(),
+                    relied: Vec::new(),
+                }],
+                checked: 1,
+                lost: 1,
+                superseded: 0,
+            }],
+            checked: 1,
+            lost: 1,
+            superseded: 0,
+            skipped: 0,
+            not_committed: Vec::new(),
+            elapsed_ms: 0,
+        };
+        let judged = |path: &str, lines: Vec<LostLine>| FileSurvival {
+            path: path.into(),
+            seal_id: "g1".into(),
+            status: FileAuditStatus::Checked,
+            checked: 2,
+            skipped: 0,
+            earlier: Default::default(),
+            lost: lines,
+            superseded: Vec::new(),
+            captured: Vec::new(),
+            relied: Vec::new(),
+        };
+        merge_judged(
+            &mut report,
+            "sa",
+            vec![
+                judged(
+                    "f.txt",
+                    vec![
+                        gc_lost(3, "kept by the audit", 0),
+                        gc_lost(9, "only the anchor saw", 0),
+                    ],
+                ),
+                judged("g.txt", vec![gc_lost(1, "other file", 0)]),
+            ],
+        );
+        assert_eq!(report.lost, 3, "the audit's line once, plus two");
+        assert_eq!(report.specs[0].lost, 3);
+        assert_eq!(report.specs[0].files.len(), 2);
+        merge_judged(
+            &mut report,
+            "sb",
+            vec![judged("h.txt", vec![gc_lost(1, "b", 1)])],
+        );
+        assert_eq!(report.lost, 4);
+        assert_eq!(
+            report
+                .specs
+                .iter()
+                .map(|s| s.spec_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["sa", "sb"]
+        );
     }
 }

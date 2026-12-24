@@ -248,3 +248,81 @@ mod claim_tests {
             .any(|l| l.contains("--claim")));
     }
 }
+
+/// Finding 233: where a hook looks for writ after `WRIT_BIN` and PATH, in
+/// order, spelled as the hook command spells them (the shell expands `$HOME`,
+/// `$CARGO_HOME` and the `3.*` glob when the hook runs). Homebrew on Apple
+/// silicon, Intel and Linux; pipx, uv and Linux `pip --user`; cargo (late,
+/// because dev builds land there); macOS `pip --user`. Then the `.exe` names
+/// Git Bash on Windows finds: cargo, pipx and uv, and `pip --user`.
+pub const HOOK_WRIT_LOCATIONS: [&str; 9] = [
+    "/opt/homebrew/bin/writ",
+    "/usr/local/bin/writ",
+    "/home/linuxbrew/.linuxbrew/bin/writ",
+    "\"$HOME/.local/bin/writ\"",
+    "\"${CARGO_HOME:-$HOME/.cargo}/bin/writ\"",
+    "$HOME/Library/Python/3.*/bin/writ",
+    "\"$HOME/.local/bin/writ.exe\"",
+    "\"${CARGO_HOME:-$HOME/.cargo}/bin/writ.exe\"",
+    "$HOME/AppData/Roaming/Python/Python3*/Scripts/writ.exe",
+];
+
+/// Finding 233: the one line a hook prints to stderr when it finds no writ.
+pub const HOOK_WRIT_NOT_FOUND: &str = "writ: not found on PATH or in the known install locations; this edit was not sealed; install writ or run writ init";
+
+/// Finding 233: the shell that finds writ when a hook runs, so no hook pins
+/// the path of the writ that ran `writ init` and a `.claude/settings.json`
+/// made on one machine works on another. One POSIX sh line: `WRIT_BIN` when
+/// set, then the `writ` PATH resolves, then [`HOOK_WRIT_LOCATIONS`]; the
+/// first executable file is `$W`. When none is found it prints
+/// [`HOOK_WRIT_NOT_FOUND`] to stderr and exits 0, so a hook never fails the
+/// tool call. Every generated hook command starts with this line.
+pub fn hook_writ_resolver() -> String {
+    format!(
+        "W=; for c in \"$WRIT_BIN\" \"$(command -v writ 2>/dev/null)\" {}; do \
+         if [ -n \"$c\" ] && [ -f \"$c\" ] && [ -x \"$c\" ]; then W=$c; break; fi; done; \
+         if [ -z \"$W\" ]; then echo '{HOOK_WRIT_NOT_FOUND}' >&2; exit 0; fi",
+        HOOK_WRIT_LOCATIONS.join(" ")
+    )
+}
+
+/// Finding 233: a hook command that runs `writ <args>` through
+/// [`hook_writ_resolver`]; writ's own stderr is dropped (it logs to
+/// `.writ/hooks.log`) and a writ error never fails the tool call.
+pub fn hook_writ_command(args: &str) -> String {
+    format!(
+        "{}; \"$W\" {args} 2>/dev/null || true",
+        hook_writ_resolver()
+    )
+}
+
+#[cfg(test)]
+mod hook_resolver_tests {
+    /// Finding 233: one line, WRIT_BIN then PATH then the locations, no
+    /// absolute path of any writ that ran init.
+    #[test]
+    fn the_resolver_is_one_line_in_the_ruled_order() {
+        let c = super::hook_writ_command("hook");
+        assert!(!c.contains('\n'), "{c}");
+        let mut at = vec![
+            c.find("WRIT_BIN").unwrap(),
+            c.find("command -v writ").unwrap(),
+        ];
+        at.extend(
+            super::HOOK_WRIT_LOCATIONS
+                .iter()
+                .map(|l| c.find(l).unwrap_or_else(|| panic!("{l}: {c}"))),
+        );
+        assert!(at.windows(2).all(|w| w[0] < w[1]), "{c}");
+        assert!(c.ends_with("\"$W\" hook 2>/dev/null || true"), "{c}");
+        assert!(!c.contains("F='"), "{c}");
+    }
+
+    /// The not found line is a single line with no single quote (it is
+    /// echoed inside single quotes).
+    #[test]
+    fn the_not_found_line_echoes_safely() {
+        assert!(!super::HOOK_WRIT_NOT_FOUND.contains('\''));
+        assert!(!super::HOOK_WRIT_NOT_FOUND.contains('\n'));
+    }
+}

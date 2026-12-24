@@ -4,7 +4,8 @@
 # settings instructions, skills, slash commands, AGENT_INSTRUCTIONS.md), keeps
 # the user's own text and settings, and leaves the store and specs alone.
 # Backs the 0.3.0 release note claim; caught findings 71 and 72. Check 27
-# (finding 89, 0.4.1): the hook resolves writ from PATH with a fallback.
+# (finding 89, 0.4.1; finding 233, 0.4.7): the hook finds writ when it runs,
+# WRIT_BIN first, then PATH, then the known install locations; no Note line.
 # Checks 28-29 (0.4.2): a project initialized before the SessionEnd hook gains
 # exactly one on rerun, the user's own SessionEnd hook is kept, and the hook
 # runs PATH's `writ session-end`.
@@ -150,17 +151,17 @@ chk "config [doctor] section preserved (finding 82)" "[ \"\$(cfg_val .writ/confi
 chk "config [frameworks] codex = false preserved (finding 82)" "[ \"\$(cfg_val .writ/config.toml frameworks codex)\" = false ]"
 chk "config [git] baseline_ref unchanged (finding 82)" "[ -n \"\$(cfg_val config.before.toml git baseline_ref)\" ] && [ \"\$(cfg_val config.before.toml git baseline_ref)\" = \"\$(cfg_val .writ/config.toml git baseline_ref)\" ]"
 chk "config [project] initialized unchanged (finding 82)" "[ -n \"\$(cfg_val config.before.toml project initialized)\" ] && [ \"\$(cfg_val config.before.toml project initialized)\" = \"\$(cfg_val .writ/config.toml project initialized)\" ]"
-# Finding 89 (0.4.1): the SessionStart hook runs the writ PATH resolves at
-# session start (the one the agent's own commands run), falls back to the writ
-# that ran init when PATH has none, and prints one Note line when they differ.
-# A fake newer writ stands in for an install through another channel.
+# Finding 233 (0.4.7, replaces finding 89's pinned fallback and Note line):
+# the SessionStart hook runs WRIT_BIN when set, else the writ PATH resolves
+# (the one the agent's own commands run), with no Note line either way. A fake
+# writ on PATH stands in for an install through another channel.
 hook_cmd="$(python3 -c 'import json; d = json.load(open(".claude/settings.json")); print(next(h["command"] for e in d["hooks"]["SessionStart"] for h in e["hooks"] if "Writ VCS Active" in h["command"]))')"
 mkdir -p other-install
 printf '#!/bin/sh\necho "$*" >> "$(dirname "$0")/args.log"\ncase "$1" in hook|session-end) ;; *) echo "context-brief from OTHER-INSTALL" ;; esac\n' > other-install/writ; chmod +x other-install/writ
-PATH="$PWD/other-install:/usr/bin:/bin" sh -c "$hook_cmd" > hook.path.out 2>&1 || true
-PATH="/usr/bin:/bin" sh -c "$hook_cmd" > hook.nopath.out 2>&1 || true
-chk "SessionStart hook runs PATH's writ, falls back to the init writ, notes the difference (finding 89)" \
-  "grep -q OTHER-INSTALL hook.path.out && [ \$(grep -c '^Note: this session runs $PWD/other-install/writ; writ init ran ' hook.path.out) -eq 1 ] && grep -q 'writ context-brief' hook.nopath.out && ! grep -q '^Note:' hook.nopath.out"
+(unset WRIT_BIN; PATH="$PWD/other-install:/usr/bin:/bin" sh -c "$hook_cmd") > hook.path.out 2>&1 || true
+WRIT_BIN="$W" PATH="$PWD/other-install:/usr/bin:/bin" sh -c "$hook_cmd" > hook.writbin.out 2>&1 || true
+chk "SessionStart hook runs PATH's writ, WRIT_BIN over PATH, no Note line (findings 89, 233)" \
+  "grep -q OTHER-INSTALL hook.path.out && ! grep -q '^Note:' hook.path.out && grep -q 'writ context-brief' hook.writbin.out && ! grep -q OTHER-INSTALL hook.writbin.out && ! grep -q '^Note:' hook.writbin.out && ! grep -q \"F='\" .claude/settings.json"
 # 0.4.2: the SessionEnd hook (session end record for `spec release --stale`).
 end_cmds="$(python3 -c 'import json; d = json.load(open(".claude/settings.json")); print("\n".join(h["command"] for e in d["hooks"].get("SessionEnd", []) for h in e["hooks"]))')"
 chk "SessionEnd: rerun adds exactly one writ hook and keeps the user's own (0.4.2)" \

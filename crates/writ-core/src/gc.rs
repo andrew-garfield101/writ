@@ -830,6 +830,9 @@ pub struct GcExecutionResult {
     pub bytes_freed: u64,
     pub objects_recompressed: usize,
     pub recompression_savings: u64,
+    /// Finding 273: seals whose metadata `gc run --committed` archived to
+    /// `.writ/gc-log.jsonl` before deleting them.
+    pub seals_archived: usize,
 }
 
 /// Execute a GC plan safely.
@@ -852,6 +855,7 @@ pub fn execute_plan(
     let mut events_cleaned = 0usize;
     let mut transitions_applied = Vec::new();
     let mut objects_pruned = 0usize;
+    let mut seals_archived = 0usize;
     let mut bytes_freed = 0u64;
     let mut objects_recompressed = 0usize;
     let mut recompression_savings = 0u64;
@@ -1079,6 +1083,7 @@ pub fn execute_plan(
                 let seal_refs: Vec<crate::seal::Seal> =
                     seals_to_archive.into_iter().cloned().collect();
                 let archived = archive_seal_metadata(writ_dir, &seal_refs)?;
+                seals_archived += archived;
 
                 // Delete seal files.
                 let seals_dir = writ_dir.join("seals");
@@ -1157,6 +1162,7 @@ pub fn execute_plan(
         bytes_freed,
         objects_recompressed,
         recompression_savings,
+        seals_archived,
     })
 }
 

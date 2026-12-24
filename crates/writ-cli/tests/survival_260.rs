@@ -511,6 +511,231 @@ fn f262_log_all_after_gc_of_a_committed_seal_does_not_fail() {
     );
 }
 
+// ── 262 gaps (Bri, assert-262-gaps): the anchor after a gc still catches a drop, and a
+// mixed gc leaves no anchor ─────────────────────────────────────────────────────────────
+
+/// `agent` seals one new line into `rel` under `spec`, marks it done, and finishes: a
+/// committed spec. Returns the line.
+fn commit_a_line(p: &Project, agent: &str, spec: &str, rel: &str) -> String {
+    let line = format!("{agent} owns this line\n");
+    // Mid-file, in a file writ's baseline has (a file first seen by a seal as added is
+    // another shape; see the note on the gap tests).
+    p.write(
+        rel,
+        &p.read(rel)
+            .replacen("line 30\n", &format!("line 30\n{line}"), 1),
+    );
+    p.seal(agent, spec, rel, &[]);
+    p.ok(
+        agent,
+        &["spec", "done", spec, "--agent", agent, "-s", "done"],
+    );
+    p.ok("human", &["finish", "-y"]);
+    line
+}
+
+/// A hand commit (`--no-verify`) that drops `line` from `rel`.
+fn drop_line_by_hand(p: &Project, rel: &str, line: &str) {
+    p.write(rel, &p.read(rel).replace(line, ""));
+    p.git(&[
+        "commit",
+        "-q",
+        "-am",
+        "drop a line outside writ",
+        "--no-verify",
+    ]);
+}
+
+/// Guard (passes on 3de6510 plus Haris's 262 core): after a gc archived seal, a hand
+/// commit that drops sealed lines of a committed spec whose seals are still in the store
+/// reads red on the incremental run, the same verdict as the full run. Two orders: (a) the
+/// anchor in effect predates the gc; (b) the gc-known run rewrote the anchor and a later
+/// green run vouched for carol's committed spec before the drop.
+#[test]
+fn g262_after_a_gc_a_hand_commit_dropping_a_live_committed_specs_line_reads_red() {
+    // (a) anchor from before the gc; carol commits after it; the drop; one run.
+    let p = committed_and_open("gc-then-drop-a");
+    gc_committed(&p);
+    p.pause();
+    let line = commit_a_line(&p, "carol", "sc", "f.txt");
+    p.pause();
+    drop_line_by_hand(&p, "f.txt", &line);
+    let warm = p.survival();
+    let (kind, reason) = run_kind(&warm);
+    let warm = verdict(&warm);
+    let cold = verdict(&p.survival_full());
+    assert!(
+        cold.lost >= 1 && !cold.green,
+        "fixture (a): the full run is red: {cold:?}"
+    );
+    assert_eq!(
+        warm, cold,
+        "262 (a): after a gc archived seal, the {kind} run ({reason}) reads the drop as the full run does"
+    );
+
+    // (b) the gc-known run writes the anchor; carol commits; a green run vouches for her
+    // spec; then the drop.
+    let p = committed_and_open("gc-then-drop-b");
+    p.pause();
+    gc_committed(&p);
+    let v = p.survival();
+    assert!(
+        verdict(&v).green,
+        "fixture (b): green after the gc: {}",
+        v["survival"]
+    );
+    p.pause();
+    let line = commit_a_line(&p, "carol", "sc", "f.txt");
+    let v = p.survival();
+    assert!(
+        verdict(&v).green,
+        "fixture (b): green with carol committed: {}",
+        v["survival"]
+    );
+    assert!(
+        !anchor_key(&p).is_empty(),
+        "fixture (b): that run wrote an anchor"
+    );
+    p.pause();
+    drop_line_by_hand(&p, "f.txt", &line);
+    let warm = p.survival();
+    let (kind, reason) = run_kind(&warm);
+    let warm = verdict(&warm);
+    let cold = verdict(&p.survival_full());
+    assert!(
+        cold.lost >= 1 && !cold.green,
+        "fixture (b): the full run is red: {cold:?}"
+    );
+    assert_eq!(
+        warm, cold,
+        "262 (b): with the anchor written after a gc, the {kind} run ({reason}) reads the drop as the full run does"
+    );
+}
+
+/// Finding 271 (0.4.7 item 21, ruling CC 2026-12-23): alpha's committed spec has all its
+/// seals gc archived; a hand commit then drops alpha's sealed line. The incremental run
+/// audits alpha's spec again against the anchor's saved lines: red, and the loss names the
+/// gc'd seal from gc-log.jsonl. The full run has no anchor and cannot check alpha's lines:
+/// not red, and the verdict carries the note "N specs' seals are gc archived; their lines
+/// were not checked", never a silent green.
+#[test]
+fn f262_after_a_gc_archived_seal_a_hand_commit_dropping_sealed_lines_still_reads_red() {
+    let p = committed_and_open("gc-271");
+    let alpha: Vec<String> = serde_json::from_str::<Value>(&p.read(".writ/specs/sa.json")).unwrap()
+        ["sealed_by"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_str().unwrap().to_string())
+        .collect();
+    gc_committed(&p);
+    for id in &alpha {
+        assert!(
+            !p.path(&format!(".writ/seals/{id}.json")).exists()
+                && p.read(".writ/gc-log.jsonl").contains(id.as_str()),
+            "fixture: alpha's seal {id} is gc archived and recorded"
+        );
+    }
+    p.pause();
+    drop_committed_line(&p);
+
+    // Incremental: the anchor from the fixture's green run is in effect.
+    let warm = p.survival();
+    let (kind, reason) = run_kind(&warm);
+    let w = verdict(&warm);
+    assert!(
+        w.lost >= 1 && !w.green,
+        "271: the {kind} run ({reason}) reads alpha's dropped line as lost: {}",
+        warm["survival"]
+    );
+    let said = format!("{}\n{:?}\n{}", warm["survival"], w.findings, info(&warm));
+    assert!(
+        alpha.iter().any(|id| said.contains(&id[..12])),
+        "271: the loss names alpha's gc'd seal ({:?}):\n{said}",
+        alpha.iter().map(|id| &id[..12]).collect::<Vec<_>>()
+    );
+
+    // Full: no anchor, alpha's lines cannot be checked; a note, not a silent green.
+    let cold = p.survival_full();
+    let c = verdict(&cold);
+    assert_eq!(
+        c.lost, 0,
+        "271: the full run does not invent a loss: {}",
+        cold["survival"]
+    );
+    assert!(
+        info(&cold).contains("1 specs' seals are gc archived; their lines were not checked"),
+        "271: the full run says alpha's lines were not checked: {}",
+        info(&cold)
+    );
+}
+
+/// Two seals the anchor saw are gone: gc recorded one in `.writ/gc-log.jsonl`, the other
+/// has no record. One unexplained seal is enough: a full run, a note, and no anchor.
+#[test]
+fn f262_one_seal_gc_recorded_and_one_unrecorded_forces_a_full_run_and_no_anchor() {
+    let p = committed_and_open("gc-mixed");
+    p.pause();
+    commit_a_line(&p, "dave", "sd", "f.txt");
+    let v = p.survival();
+    assert!(
+        verdict(&v).green,
+        "fixture: green with dave committed: {}",
+        v["survival"]
+    );
+    let anchor = serde_json::from_str::<Value>(&p.read(ANCHOR)).unwrap();
+    let seen = |spec: &str| -> String {
+        let ids: Vec<String> =
+            serde_json::from_str::<Value>(&p.read(&format!(".writ/specs/{spec}.json"))).unwrap()
+                ["sealed_by"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|x| x.as_str().unwrap().to_string())
+                .collect();
+        ids.into_iter()
+            .find(|id| anchor["seals"].as_array().unwrap().iter().any(|s| s == id))
+            .unwrap_or_else(|| panic!("fixture: the anchor saw a seal of {spec}"))
+    };
+    let (alpha, dave) = (seen("sa"), seen("sd"));
+    p.pause();
+    gc_committed(&p);
+    for id in [&alpha, &dave] {
+        assert!(
+            !p.path(&format!(".writ/seals/{id}.json")).exists(),
+            "fixture: gc removed {id}"
+        );
+    }
+    // dave's removal loses its record; alpha's stays.
+    let log = p.read(".writ/gc-log.jsonl");
+    let kept: String = log
+        .lines()
+        .filter(|l| !l.contains(dave.as_str()))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    assert!(
+        kept.contains(alpha.as_str()) && !kept.contains(dave.as_str()),
+        "fixture: gc-log.jsonl keeps alpha's record only:\n{log}"
+    );
+    p.write(".writ/gc-log.jsonl", &kept);
+    let v = p.survival();
+    let (kind, reason) = run_kind(&v);
+    assert_eq!(
+        kind, "full",
+        "262: one unrecorded missing seal voids the anchor even when another is recorded ({reason})"
+    );
+    assert!(!reason.is_empty(), "262: the full run says why");
+    assert!(
+        info(&v).contains("gc recorded no removal"),
+        "262: a note names the unrecorded seal: {}",
+        info(&v)
+    );
+    assert!(
+        anchor_key(&p).is_empty(),
+        "262: a run that met an unexplained missing seal leaves no anchor"
+    );
+}
+
 #[test]
 fn f260_full_run_forced_when_a_committed_spec_is_uncommitted_again() {
     // No command uncommits a committed spec (`spec reopen` refuses one), so the record is

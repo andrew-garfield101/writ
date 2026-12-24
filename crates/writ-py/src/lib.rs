@@ -1264,7 +1264,7 @@ impl PyRepository {
         let output = serde_json::json!({
             "objects_pruned": result.objects_pruned,
             "bytes_freed": result.bytes_freed,
-            "seals_archived": result.transitions_applied.len(),
+            "seals_archived": result.seals_archived,
             "specs_cleaned": result.specs_cleaned,
         });
         to_pydict(py, &output)

@@ -663,11 +663,11 @@ class TestSessionStartHookEndToEnd:
             f"hook injects {len(result.stdout.encode())} B"
         )
 
-    def test_hook_runs_path_writ_and_names_the_init_writ(self, tmp_path: Path):
-        """Finding 89 (supersedes the finding 24 xfail): init records the binary
-        that ran it, never a stale `writ` earlier on PATH; at session start the
-        hook runs PATH's writ (the one the agent's own commands run) and prints
-        one note naming both when they differ."""
+    def test_hook_runs_path_writ_and_pins_no_path(self, tmp_path: Path):
+        """Finding 233 (supersedes finding 89's pinned fallback and note line):
+        init pins no writ path in the hook; at session start the hook runs
+        WRIT_BIN when set, else PATH's writ (the one the agent's own commands
+        run), and prints no note line."""
         decoy_dir = tmp_path / "decoy-bin"
         decoy_dir.mkdir()
         decoy = decoy_dir / "writ"
@@ -676,19 +676,23 @@ class TestSessionStartHookEndToEnd:
         repo = tmp_path / "repo"
         repo.mkdir()
         env = dict(os.environ)
+        env.pop("WRIT_BIN", None)
         env["PATH"] = f"{decoy_dir}{os.pathsep}{env.get('PATH', '')}"
 
         subprocess.run([WRIT_BIN, "init", "-y"], cwd=str(repo), env=env,
                        capture_output=True, text=True, check=True)
 
         (command,) = _writ_hook_commands(_settings(repo), "SessionStart")
-        assert f"F='{decoy}'" not in command
-        assert "F='" in command and "command -v writ" in command
+        assert "F='" not in command and str(decoy) not in command
+        assert "WRIT_BIN" in command and "command -v writ" in command
         result = subprocess.run(["sh", "-c", command], cwd=str(repo), env=env,
                                 capture_output=True, text=True, timeout=10)
         assert "decoy" in result.stdout
-        notes = [l for l in result.stdout.splitlines() if l.startswith("Note:")]
-        assert len(notes) == 1 and str(decoy) in notes[0], result.stdout
+        assert not [l for l in result.stdout.splitlines() if l.startswith("Note:")]
+        chosen = subprocess.run(["sh", "-c", command], cwd=str(repo),
+                                env={**env, "WRIT_BIN": WRIT_BIN},
+                                capture_output=True, text=True, timeout=10)
+        assert "decoy" not in chosen.stdout, chosen.stdout
 
     def test_init_replaces_pathless_legacy_hooks(self, tmp_path: Path):
         legacy = {"hooks": [{"type": "command", "command": "writ context 2>/dev/null || true"}]}

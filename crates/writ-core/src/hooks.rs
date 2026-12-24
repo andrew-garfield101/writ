@@ -384,11 +384,11 @@ fn settings_hook_stale(settings: &serde_json::Value) -> bool {
                 .any(|(_, c)| !c.contains(WRIT_AUTO_HOOK_MARKER))
         });
     }
-    let fallback = hook_writ_path(&starts[0].1);
-    if fallback_is_gone(&fallback) {
-        return true;
-    }
-    let expected = expected_hooks(&fallback);
+    // Finding 233: today's commands name no writ path, so any command that
+    // differs from them, including every pinned form an older writ wrote
+    // (`F='<path>'` or `<path> context ...`), is stale; `writ init -y`
+    // rewrites it.
+    let expected = expected_hooks();
     let all_events: Vec<&str> = expected
         .iter()
         .map(|(e, _, _)| *e)
@@ -411,77 +411,200 @@ fn settings_hook_stale(settings: &serde_json::Value) -> bool {
     false
 }
 
-/// Finding 89: an absolute fallback that no longer exists (its install was
-/// removed) leaves the hook silent whenever PATH has no `writ`; doctor
-/// reports it as version_skew so `writ init -y` records a live one.
-fn fallback_is_gone(fallback: &str) -> bool {
-    let p = Path::new(fallback);
-    p.is_absolute() && !p.exists()
+/// Finding 233: the writ the generated hooks would run in this environment,
+/// by the same order as [`crate::template::hook_writ_resolver`]: `WRIT_BIN`
+/// when set, then PATH's first `writ`, then the known install locations
+/// (with `$HOME`, `$CARGO_HOME` and the `3.*` globs expanded). None when
+/// none is an executable file.
+pub fn resolve_hook_writ() -> Option<std::path::PathBuf> {
+    use std::path::PathBuf;
+    let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty());
+    let home = env("HOME").map(PathBuf::from);
+    let cargo = env("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| home.as_ref().map(|h| h.join(".cargo")));
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    candidates.extend(env("WRIT_BIN").map(PathBuf::from));
+    candidates.extend(
+        crate::doctor::writs_on_path(std::env::var_os("PATH").as_deref())
+            .into_iter()
+            .next(),
+    );
+    for fixed in [
+        "/opt/homebrew/bin/writ",
+        "/usr/local/bin/writ",
+        "/home/linuxbrew/.linuxbrew/bin/writ",
+    ] {
+        candidates.push(PathBuf::from(fixed));
+    }
+    if let Some(h) = &home {
+        candidates.push(h.join(".local/bin/writ"));
+    }
+    if let Some(c) = &cargo {
+        candidates.push(c.join("bin/writ"));
+    }
+    if let Some(h) = &home {
+        candidates.extend(globbed(&h.join("Library/Python"), "3.", "bin/writ"));
+        candidates.push(h.join(".local/bin/writ.exe"));
+    }
+    if let Some(c) = &cargo {
+        candidates.push(c.join("bin/writ.exe"));
+    }
+    if let Some(h) = &home {
+        candidates.extend(globbed(
+            &h.join("AppData/Roaming/Python"),
+            "Python3",
+            "Scripts/writ.exe",
+        ));
+    }
+    candidates.into_iter().find(|p| is_executable_file(p))
 }
 
-/// The writ path a generated hook command records: the fallback in today's
-/// form (`F='<path>'; W=$(command -v writ ...`), or the pinned path in the
-/// form 0.4.0 and earlier wrote (`&& <path> context --format brief ...`).
-fn hook_writ_path(cmd: &str) -> String {
+/// `<dir>/<prefix>*/<tail>`, in the shell's sorted glob order.
+fn globbed(dir: &Path, prefix: &str, tail: &str) -> Vec<std::path::PathBuf> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(prefix))
+        .collect();
+    names.sort();
+    names.into_iter().map(|n| dir.join(n).join(tail)).collect()
+}
+
+fn is_executable_file(p: &Path) -> bool {
+    let Ok(meta) = fs::metadata(p) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.is_file() && meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        meta.is_file()
+    }
+}
+
+/// Finding 233 (ruling: replaces the hook's 0.4.6 "Note: this session runs
+/// X; writ init ran Y" line): when this project's hooks are today's resolver
+/// form and the writ they would run here is a different version from the
+/// writ running now, one line saying so. None when the hooks are not writ's
+/// resolver form, when no writ resolves (the hook itself says so), when it
+/// is this same binary, or when the versions agree.
+pub fn hooks_run_other_writ(root: &Path) -> Option<String> {
+    let settings = read_settings(&root.join(".claude").join("settings.json")).ok()?;
+    let uses_resolver = settings
+        .get("hooks")
+        .and_then(|h| h.as_object())?
+        .values()
+        .filter_map(|v| v.as_array())
+        .flatten()
+        .filter_map(|e| e.get("hooks").and_then(|h| h.as_array()))
+        .flatten()
+        .filter_map(|h| h.get("command").and_then(|c| c.as_str()))
+        .any(|c| is_writ_hook_command(c) && c.contains("WRIT_BIN"));
+    if !uses_resolver {
+        return None;
+    }
+    let resolved = resolve_hook_writ()?;
+    let here = std::env::current_exe().ok()?;
+    let same = match (resolved.canonicalize(), here.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    };
+    if same {
+        return None;
+    }
+    let out = std::process::Command::new(&resolved)
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    let theirs = String::from_utf8_lossy(&out.stdout)
+        .split_whitespace()
+        .find(|w| w.chars().next().is_some_and(|c| c.is_ascii_digit()))
+        .unwrap_or("unknown")
+        .to_string();
+    let ours = env!("CARGO_PKG_VERSION");
+    if theirs == ours {
+        return None;
+    }
+    Some(format!(
+        "the hooks here run writ {theirs} ({}), not this writ {ours} ({}); set WRIT_BIN or put the writ you want first on PATH",
+        resolved.display(),
+        here.display()
+    ))
+}
+
+/// The writ path an older generated hook command pinned: the fallback in
+/// the 0.4.1 to 0.4.6 form (`F='<path>'; W=$(command -v writ ...`), or the
+/// path in the form 0.4.0 and earlier wrote (`&& <path> context --format
+/// brief ...`). None for today's resolver form (finding 233), which pins no
+/// path. Test only: doctor reads every pinned form as stale.
+#[cfg(test)]
+fn hook_writ_path(cmd: &str) -> Option<String> {
+    if cmd.contains("WRIT_BIN") {
+        return None;
+    }
     if let Some(start) = cmd.rfind(HOOK_FALLBACK_PREFIX) {
         let rest = &cmd[start + HOOK_FALLBACK_PREFIX.len()..];
         if let Some(end) = rest.find(HOOK_FALLBACK_SUFFIX) {
-            return rest[..end].replace(r"'\''", "'");
+            return Some(rest[..end].replace(r"'\''", "'"));
         }
     }
     const TAIL: &str = " context --format brief 2>/dev/null || true";
     cmd.strip_suffix(TAIL)
         .and_then(|head| head.rsplit("&& ").next())
-        .unwrap_or("writ")
-        .to_string()
+        .map(str::to_string)
 }
 
-/// Build the hook command, recording the writ that ran init as the fallback.
+/// Build today's SessionStart hook command.
 #[cfg(test)]
 fn writ_hook_command() -> String {
-    session_start_command(&init_writ_path())
+    session_start_command()
 }
 
-/// The writ running init, spelled the way PATH spells it when PATH's first
-/// `writ` is the same file (so a Homebrew symlink survives `brew upgrade`).
-/// When the running binary is not a `writ` (the Python binding runs inside
-/// the interpreter, tests inside the test harness), PATH's first `writ`; with
-/// neither, bare `writ`.
-fn init_writ_path() -> String {
-    let on_path = crate::doctor::writs_on_path(std::env::var_os("PATH").as_deref())
-        .into_iter()
-        .next();
-    let exe = std::env::current_exe()
-        .ok()
-        .filter(|p| p.file_stem().is_some_and(|s| s == "writ"));
-    let same_file = |a: &Path, b: &Path| match (a.canonicalize(), b.canonicalize()) {
-        (Ok(x), Ok(y)) => x == y,
-        _ => false,
-    };
-    let chosen = match (exe, on_path) {
-        (Some(exe), Some(p)) if same_file(&exe, &p) => p,
-        (Some(exe), _) => exe,
-        (None, Some(p)) => p,
-        (None, None) => return "writ".to_string(),
-    };
-    chosen.to_string_lossy().into_owned()
-}
-
-/// Shell text between which the hook records the init-time writ.
+/// Shell text between which 0.4.1 to 0.4.6 hooks recorded the init-time
+/// writ (finding 89); kept to build and read those forms in tests.
+#[cfg(test)]
 const HOOK_FALLBACK_PREFIX: &str = "F='";
+#[cfg(test)]
 const HOOK_FALLBACK_SUFFIX: &str = "'; W=$(command -v writ";
 
 /// The SessionStart hook: the same workflow steps and claim note as the
 /// CLAUDE.md block (finding 67), then the brief context.
 ///
-/// Finding 89: the hook runs the `writ` that PATH resolves when the session
-/// starts, the same one the agent's own `writ` commands run, so an upgrade
-/// through any channel (brew, pip, cargo) reaches the hook without a re-init,
-/// and removing an older install (doctor's multiple-writs fix) never leaves
-/// the hook pointing at a deleted binary. `fallback`, the writ that ran init,
-/// runs only when PATH has no `writ` (an app launched outside a login shell).
-/// When the two differ the hook prints one line naming both.
-fn session_start_command(fallback: &str) -> String {
+/// Finding 233: writ is found when the hook runs, through the one resolver
+/// in [`crate::template::hook_writ_resolver`] (`WRIT_BIN`, then PATH, then
+/// the known install locations), so an upgrade through any channel reaches
+/// the hook without a re-init and a settings.json from another machine
+/// works here. The 0.4.6 "Note: this session runs X; writ init ran Y" line
+/// is gone with the pinned path; `writ doctor` says when the writ the hooks
+/// run is not the one running doctor ([`hooks_run_other_writ`]).
+fn session_start_command() -> String {
+    let mut lines = vec![WRIT_HOOK_BANNER.to_string()];
+    lines.extend(crate::template::auto_plain());
+    lines.push(String::new());
+    let echoes: Vec<String> = lines
+        .iter()
+        .map(|l| format!("echo '{}'", l.replace('\'', "'\\''")))
+        .collect();
+    format!(
+        "{} && {}",
+        echoes.join(" && "),
+        crate::template::hook_writ_command("context --format brief")
+    )
+}
+
+/// The 0.4.1 to 0.4.6 SessionStart hook, with `fallback` pinned (finding
+/// 89): kept to test that doctor reads it as stale and init migrates it.
+#[cfg(test)]
+fn legacy_session_start_command(fallback: &str) -> String {
     let mut lines = vec![WRIT_HOOK_BANNER.to_string()];
     lines.extend(crate::template::auto_plain());
     lines.push(String::new());
@@ -499,6 +622,17 @@ fn session_start_command(fallback: &str) -> String {
     )
 }
 
+/// The 0.4.3 to 0.4.6 `writ hook` command with `fallback` pinned.
+#[cfg(test)]
+fn legacy_auto_hook_command(fallback: &str) -> String {
+    let quoted = fallback.replace('\'', "'\\''");
+    format!(
+        "{HOOK_FALLBACK_PREFIX}{quoted}{HOOK_FALLBACK_SUFFIX} 2>/dev/null) || W=\"$F\"; \
+         \"$W\" {} 2>/dev/null || true",
+        crate::auto_seal::HOOK_SUBCOMMAND
+    )
+}
+
 /// The SessionEnd hook writ 0.4.2 wrote: records that the host ended the
 /// session. Recognized for upgrade and removal; 0.4.3 runs [`auto_hook_command`]
 /// on SessionEnd instead (which records the end too).
@@ -513,25 +647,21 @@ fn session_end_command(fallback: &str) -> String {
 
 /// The sprint 6 hook command, on every event writ hooks besides
 /// SessionStart: runs `writ hook`, which reads the event from stdin
-/// ([`crate::auto_seal`]). Same PATH-first resolution as the start hook
-/// (finding 89). Always exits 0: a missing writ or a writ error never fails
+/// ([`crate::auto_seal`]), through the same resolver as the start hook
+/// (finding 233). Always exits 0: a missing writ or a writ error never fails
 /// the agent's tool call; stderr is discarded (writ logs to
-/// `.writ/hooks.log`), stdout is the hook's answer to the agent.
-fn auto_hook_command(fallback: &str) -> String {
-    let quoted = fallback.replace('\'', "'\\''");
-    format!(
-        "{HOOK_FALLBACK_PREFIX}{quoted}{HOOK_FALLBACK_SUFFIX} 2>/dev/null) || W=\"$F\"; \
-         \"$W\" {} 2>/dev/null || true",
-        crate::auto_seal::HOOK_SUBCOMMAND
-    )
+/// `.writ/hooks.log`) except the one not found line, stdout is the hook's
+/// answer to the agent.
+fn auto_hook_command() -> String {
+    crate::template::hook_writ_command(crate::auto_seal::HOOK_SUBCOMMAND)
 }
 
 /// Every hook entry writ installs: (event, matcher, command).
-fn expected_hooks(fallback: &str) -> Vec<(&'static str, Option<&'static str>, String)> {
-    let auto = auto_hook_command(fallback);
+fn expected_hooks() -> Vec<(&'static str, Option<&'static str>, String)> {
+    let auto = auto_hook_command();
     let matcher = crate::auto_seal::POST_TOOL_MATCHER;
     vec![
-        (WRIT_HOOK_EVENT, None, session_start_command(fallback)),
+        (WRIT_HOOK_EVENT, None, session_start_command()),
         ("PreToolUse", Some("Bash"), auto.clone()),
         ("PostToolUse", Some(matcher), auto.clone()),
         // Finding 186: Claude Code sends PostToolUse only after a call that
@@ -638,8 +768,7 @@ fn ensure_claude_hook(root: &Path) -> WritResult<Option<String>> {
         remove_writ_hooks_from_event(hooks_obj, event_name);
     }
 
-    let fallback = init_writ_path();
-    for (event, matcher, command) in expected_hooks(&fallback) {
+    for (event, matcher, command) in expected_hooks() {
         let event_hooks = hooks_obj
             .entry(event)
             .or_insert_with(|| serde_json::json!([]));
@@ -2072,7 +2201,7 @@ mod tests {
     /// workflow.
     #[test]
     fn every_surface_renders_the_same_auto_steps() {
-        let hook = session_start_command("writ");
+        let hook = session_start_command();
         let blocks = [writ_claude_md_section(), writ_agents_md_section()];
         for step in crate::template::auto_steps() {
             for s in &blocks {
@@ -2133,7 +2262,8 @@ mod tests {
     #[test]
     fn hook_command_runs_in_sh_and_prints_the_lines() {
         let out = std::process::Command::new("sh")
-            .args(["-c", &session_start_command("true")])
+            .args(["-c", &session_start_command()])
+            .env("WRIT_BIN", "/usr/bin/true")
             .output()
             .unwrap();
         let text = String::from_utf8_lossy(&out.stdout);
@@ -2952,14 +3082,12 @@ mod tests {
     #[test]
     fn test_hook_command_never_runs_default_context() {
         let cmd = writ_hook_command();
-        // The only non-echo segment is the context call, and it is brief.
-        let executed: Vec<&str> = cmd
-            .split("&&")
-            .map(str::trim)
-            .filter(|seg| !seg.starts_with("echo"))
-            .collect();
-        assert_eq!(executed.len(), 1, "{cmd}");
-        assert!(executed[0].contains(" context --format brief 2>/dev/null"));
+        // The one writ call is the brief context, after the resolver.
+        assert_eq!(cmd.matches("; \"$W\" ").count(), 1, "{cmd}");
+        assert!(
+            cmd.ends_with("\"$W\" context --format brief 2>/dev/null || true"),
+            "{cmd}"
+        );
     }
 
     #[test]
@@ -3557,45 +3685,57 @@ mod hook_path_resolution_tests {
         String::from_utf8_lossy(&out.stdout).into_owned()
     }
 
+    /// Finding 233: the start hook runs WRIT_BIN, else PATH's writ, else
+    /// a known install location, with no note line; with none it still
+    /// prints the steps, says so in one stderr line and exits 0.
     #[cfg(unix)]
     #[test]
-    fn hook_prefers_path_writ_and_falls_back_to_init_writ() {
+    fn hook_resolves_writ_bin_then_path_with_no_note() {
         let dir = tempfile::tempdir().unwrap();
-        let init = fake_writ(&dir.path().join("init bin"), "init");
-        let newer = fake_writ(&dir.path().join("newer"), "newer");
-        let cmd = session_start_command(init.to_str().unwrap());
+        let chosen = fake_writ(&dir.path().join("chosen bin"), "chosen");
+        let on_path = fake_writ(&dir.path().join("on path"), "path");
         let sys = "/usr/bin:/bin";
-
-        // PATH has a different writ: it runs, with one note naming both.
-        let out = run_hook(
-            &cmd,
-            &format!("{}:{sys}", newer.parent().unwrap().display()),
-        );
-        assert!(out.contains("context-brief from newer"), "{out}");
-        assert!(!out.contains("from init"), "{out}");
-        let note: Vec<&str> = out.lines().filter(|l| l.starts_with("Note:")).collect();
-        assert_eq!(note.len(), 1, "{out}");
+        let path = format!("{}:{sys}", on_path.parent().unwrap().display());
+        let cmd = session_start_command();
+        let run = |cmd: &str, path: &str, writ_bin: Option<&Path>| {
+            let mut c = std::process::Command::new("/bin/sh");
+            c.args(["-c", cmd])
+                .env_clear()
+                .env("PATH", path)
+                .env("HOME", dir.path());
+            if let Some(w) = writ_bin {
+                c.env("WRIT_BIN", w);
+            }
+            let out = c.output().unwrap();
+            assert!(out.status.success());
+            (
+                String::from_utf8_lossy(&out.stdout).into_owned(),
+                String::from_utf8_lossy(&out.stderr).into_owned(),
+            )
+        };
+        let (out, _) = run(&cmd, &path, Some(&chosen));
+        assert!(out.contains("context-brief from chosen"), "{out}");
         assert!(
-            note[0].contains(newer.to_str().unwrap()) && note[0].contains(init.to_str().unwrap())
-        );
-
-        // PATH's writ is the init writ: no note.
-        let out = run_hook(&cmd, &format!("{}:{sys}", init.parent().unwrap().display()));
-        assert!(
-            out.contains("context-brief from init") && !out.contains("Note:"),
+            !out.contains("from path") && !out.contains("Note:"),
             "{out}"
         );
-
-        // No writ on PATH: the init writ runs, no note.
-        let out = run_hook(&cmd, sys);
-        assert!(
-            out.contains("context-brief from init") && !out.contains("Note:"),
-            "{out}"
-        );
-
-        // Neither exists: the hook still exits 0 and prints the steps.
-        let out = run_hook(&session_start_command("/nonexistent/writ"), sys);
+        let (out, _) = run(&cmd, &path, None);
+        assert!(out.contains("context-brief from path"), "{out}");
+        assert!(!out.contains("Note:"), "{out}");
+        // A known location: $HOME/.local/bin.
+        fs::create_dir_all(dir.path().join(".local/bin")).unwrap();
+        fs::rename(&chosen, dir.path().join(".local/bin/writ")).unwrap();
+        let mut hermetic = cmd.clone();
+        for l in &crate::template::HOOK_WRIT_LOCATIONS[..3] {
+            hermetic = hermetic.replace(l, "/nonexistent/233/writ");
+        }
+        let (out, _) = run(&hermetic, sys, None);
+        assert!(out.contains("context-brief from chosen"), "{out}");
+        // None anywhere: the steps, one stderr line, exit 0.
+        fs::remove_file(dir.path().join(".local/bin/writ")).unwrap();
+        let (out, err) = run(&hermetic, sys, None);
         assert!(out.contains(WRIT_HOOK_BANNER), "{out}");
+        assert_eq!(err.trim(), crate::template::HOOK_WRIT_NOT_FOUND, "{err}");
     }
 
     #[test]
@@ -3606,15 +3746,18 @@ mod hook_path_resolution_tests {
             "/tmp/with space/writ",
             "/tmp/it's/writ",
         ] {
-            assert_eq!(hook_writ_path(&session_start_command(p)), p);
+            assert_eq!(
+                hook_writ_path(&legacy_session_start_command(p)).as_deref(),
+                Some(p)
+            );
         }
+        assert_eq!(hook_writ_path(&session_start_command()), None);
     }
 
-    /// Settings holding `cmd` as the start hook and today's end hook for
-    /// the same recorded writ.
+    /// Settings holding `cmd` as the start hook and today's other hooks.
     fn settings_with(cmd: &str) -> serde_json::Value {
         let mut hooks = serde_json::Map::new();
-        for (event, matcher, c) in expected_hooks(&hook_writ_path(cmd)) {
+        for (event, matcher, c) in expected_hooks() {
             let c = if event == WRIT_HOOK_EVENT {
                 cmd.to_string()
             } else {
@@ -3638,7 +3781,7 @@ mod hook_path_resolution_tests {
     /// stale until `writ init -y` adds the auto seal hooks.
     #[test]
     fn project_without_auto_seal_hooks_is_stale() {
-        let start = session_start_command("writ");
+        let start = session_start_command();
         let v042 = serde_json::json!({"hooks": {
             "SessionStart": [{"hooks": [{"type": "command", "command": start}]}],
             "SessionEnd": [{"hooks": [{"type": "command",
@@ -3654,7 +3797,7 @@ mod hook_path_resolution_tests {
     /// stale until `writ init -y` adds it; uninit removes it.
     #[test]
     fn f186_project_without_post_tool_use_failure_is_stale_and_uninit_removes_it() {
-        let start = session_start_command("writ");
+        let start = session_start_command();
         let mut v043 = settings_with(&start);
         assert!(!settings_hook_stale(&v043));
         assert_eq!(
@@ -3685,7 +3828,7 @@ mod hook_path_resolution_tests {
     #[test]
     fn start_hook_without_end_hook_is_stale() {
         // A project initialized by 0.4.1: start hook only.
-        let start = session_start_command("writ");
+        let start = session_start_command();
         let only_start = serde_json::json!({"hooks": {
             "SessionStart": [{"hooks": [{"type": "command", "command": start}]}]
         }});
@@ -3703,7 +3846,7 @@ mod hook_path_resolution_tests {
     fn end_hook_fallback_round_trips() {
         for p in ["writ", "/opt/homebrew/bin/writ", "/tmp/it's/writ"] {
             let cmd = session_end_command(p);
-            assert_eq!(hook_writ_path(&cmd), p);
+            assert_eq!(hook_writ_path(&cmd).as_deref(), Some(p));
             assert!(is_writ_hook_command(&cmd));
         }
     }
@@ -3746,20 +3889,34 @@ mod hook_path_resolution_tests {
         fs::write(&live, "").unwrap();
         let live = live.to_str().unwrap();
         // The 0.4.0 form: the steps, then `<path> context --format brief`.
-        let current = session_start_command(live);
-        let head = &current[..current.find(HOOK_FALLBACK_PREFIX).unwrap()];
+        let legacy = legacy_session_start_command(live);
+        let head = &legacy[..legacy.find(HOOK_FALLBACK_PREFIX).unwrap()];
         let pinned = format!("{head}{live} context --format brief 2>/dev/null || true");
-        assert_eq!(hook_writ_path(&pinned), live);
+        assert_eq!(hook_writ_path(&pinned).as_deref(), Some(live));
         assert!(settings_hook_stale(&settings_with(&pinned)));
-        assert!(!settings_hook_stale(&settings_with(&current)));
+        assert!(!settings_hook_stale(&settings_with(
+            &session_start_command()
+        )));
     }
 
+    /// Finding 233: every pinned form 0.4.1 to 0.4.6 wrote is stale, whether
+    /// its path is gone (finding 89) or still there, so `writ init -y`
+    /// rewrites it to the resolver.
     #[test]
-    fn hook_whose_fallback_was_removed_is_stale() {
-        let gone = session_start_command("/nonexistent/finding-89/writ");
-        assert!(settings_hook_stale(&settings_with(&gone)));
+    fn hook_with_a_pinned_fallback_is_stale_gone_or_live() {
+        let dir = tempfile::tempdir().unwrap();
+        let live = dir.path().join("writ");
+        fs::write(&live, "").unwrap();
+        for p in ["/nonexistent/finding-89/writ", live.to_str().unwrap()] {
+            let start = legacy_session_start_command(p);
+            assert!(settings_hook_stale(&settings_with(&start)), "{p}");
+            let mut auto = settings_with(&session_start_command());
+            auto["hooks"]["PostToolUse"][0]["hooks"][0]["command"] =
+                serde_json::json!(legacy_auto_hook_command(p));
+            assert!(settings_hook_stale(&auto), "{p}");
+        }
         assert!(!settings_hook_stale(&settings_with(
-            &session_start_command("writ")
+            &session_start_command()
         )));
     }
 }

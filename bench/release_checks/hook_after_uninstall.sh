@@ -4,7 +4,9 @@
 # fix), the SessionStart hook still prints the brief context, from the writ
 # left on PATH. On 0.4.0 the hook pinned the init writ's path and went silent.
 # Backs the 0.4.1 note sentence "Removing an older writ no longer silences the
-# session start hook".
+# session start hook". 0.4.7 (finding 233): hooks pin no path at all, so the
+# hook runs the writ left on PATH with no Note line and doctor has nothing
+# stale to report (checks 3 and 4).
 #
 # Usage: bench/release_checks/hook_after_uninstall.sh [WRIT_BIN] [SCRATCH_DIR]
 #   WRIT_BIN     writ binary under test (default: <repo>/target/release/writ)
@@ -56,11 +58,11 @@ chk "hook prints the brief before the uninstall" "grep -q 'writ context-brief' b
 rm -rf "$D/old"   # what `pip uninstall` / `brew uninstall` of the init writ does
 PATH="$D/kept/bin:$SYS" sh -c "$hook" > after.out 2>&1 || true
 chk "hook still prints the brief after the init writ is uninstalled" "grep -q 'writ context-brief' after.out"
-chk "hook says which writ it ran instead" "grep -q '^Note: this session runs $D/kept/bin/writ' after.out"
+chk "hook runs the writ left on PATH with no Note line (finding 233)" "! grep -q '^Note:' after.out && ! grep -q \"F='\" ../proj/.claude/settings.json"
 # doctor exits 1 when it has findings; capture first (pipefail is on).
 PATH="$D/kept/bin:$SYS" writ doctor --format json > doctor.json 2>/dev/null || true
-chk "doctor reports the dead fallback as version_skew with writ init -y" \
-  "python3 -c 'import json,sys; r=json.load(open(\"doctor.json\")); sys.exit(0 if any(f[\"check\"]==\"version_skew\" and f[\"fix_command\"]==\"writ init -y\" and \".claude/settings.json\" in f[\"paths\"] for f in r[\"findings\"]) else 1)'"
+chk "doctor reports no stale hook: the hooks pin no path to go dead (finding 233)" \
+  "python3 -c 'import json,sys; r=json.load(open(\"doctor.json\")); sys.exit(1 if any(f[\"check\"]==\"version_skew\" and \".claude/settings.json\" in f[\"paths\"] for f in r[\"findings\"]) else 0)'"
 PATH="$D/kept/bin:$SYS" writ init -y > init2.log 2>&1
 PATH="$D/kept/bin:$SYS" sh -c "$hook" > /dev/null 2>&1 || true
 hook2="$(python3 -c 'import json; d = json.load(open(".claude/settings.json")); print(next(h["command"] for e in d["hooks"]["SessionStart"] for h in e["hooks"] if "Writ VCS Active" in h["command"]))')"

@@ -195,6 +195,20 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           LATENCY_BUDGET=0 bench/release_checks/auto_seal.sh "$W" "$RUNNER_TEMP/auto-seal-check"
 
+      # Hook resolver (0.4.7 item 8, finding 233): hook commands find writ when
+      # they run (WRIT_BIN, then PATH, then the install locations) instead of
+      # pinning the path of the writ that ran init. The script makes settings on
+      # "machine A", then leaves writ only at $HOME/.local/bin under a scratch
+      # HOME and fires the PostToolUse hook; the system locations are rewritten
+      # to absent paths, so a writ preinstalled on the runner cannot stand in.
+      # Args: WRIT_BIN then SCRATCH_DIR (usage header). Both OSes; Windows is not
+      # covered by the script (Git Bash, .exe names).
+      - name: Hook resolver (finding 233)
+        shell: bash
+        run: |
+          unset WRIT_AGENT_ID WRIT_BIN
+          bench/release_checks/hook_resolver_233.sh "$GITHUB_WORKSPACE/target/debug/writ" "$RUNNER_TEMP/hook-resolver-233"
+
       # Finding 107 (sprint 4): every crate that seals must link writ-core with
       # the bridge feature, or the seal-time check on files whose base came
       # from git (finding 106) silently does not run. Asserted on each crate's

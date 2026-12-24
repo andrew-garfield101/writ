@@ -3200,7 +3200,11 @@ impl SurvivalState {
         let notes = c.findings.len();
         match (c.green, c.newest_seal) {
             (true, Some(seal)) => Self::Green { seal, notes },
-            (true, None) => Self::NotRun,
+            // Finding 274: a green run on a store with no seal at all.
+            (true, None) => Self::Green {
+                seal: String::new(),
+                notes,
+            },
             (false, seal) => Self::Red { lost: c.lost, seal },
         }
     }
@@ -3210,7 +3214,13 @@ impl SurvivalState {
         const RUN: &str = "run `writ doctor --survival`";
         match self {
             Self::NotRun => format!("survival not run; {RUN}"),
+            Self::Green { seal, notes: 0 } if seal.is_empty() => {
+                "survival green; no seal in the store yet".to_string()
+            }
             Self::Green { seal, notes: 0 } => format!("survival green as of {}", short(seal)),
+            Self::Green { seal, notes } if seal.is_empty() => format!(
+                "survival green with {notes} note(s); no seal in the store yet; a person decides"
+            ),
             Self::Green { seal, notes } => format!(
                 "survival green as of {} with {notes} note(s); a person decides",
                 short(seal)
@@ -3886,7 +3896,15 @@ pub fn run_tier(repo: &crate::Repository) -> crate::error::WritResult<TierRun> {
             None => {}
         }
     }
-    let newest = history.into_iter().max_by_key(|s| s.timestamp);
+    // Finding 274: when gc removed every seal the history reaches, the run
+    // is dated by the newest seal still in the store, so a run that happened
+    // never reads as "not run".
+    let newest = history.into_iter().max_by_key(|s| s.timestamp).or_else(|| {
+        anchor_seals
+            .iter()
+            .filter_map(|id| repo.load_seal(id).ok())
+            .max_by_key(|s| s.timestamp)
+    });
     let mut paths: Vec<String> = report
         .specs
         .iter()

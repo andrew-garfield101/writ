@@ -5624,10 +5624,18 @@ fn cmd_finish(
     }
 
     if committable.is_empty() {
-        // No specs at all (or --include-unsealed): legacy behavior, commit
-        // whatever is in the working tree.
+        // No specs at all (or --include-unsealed): commit the working tree.
+        // Finding 255: the staging list is git's view, computed once here;
+        // the dry run prints it, the commit stages exactly it, and the
+        // subject counts it. A generated file git does not track is the
+        // user's to commit (findings 237, 239), so it is not on the list.
         let summary = repo.summary()?;
-        if summary.files_to_stage.is_empty() {
+        let files: Vec<String> = writ_core::git_ops::working_tree_changes(repo.root())?
+            .into_iter()
+            .filter(|(p, untracked)| !(*untracked && writ_core::template::is_generated(p)))
+            .map(|(p, _)| p)
+            .collect();
+        if files.is_empty() {
             println!("Nothing to commit — no completed specs and no changes.");
             println!();
             println!(
@@ -5641,15 +5649,8 @@ fn cmd_finish(
             return Ok(());
         }
 
-        // Legacy path: commit all changes with summary message
-        let commit_message = if full {
-            summary.commit_message.clone()
-        } else {
-            let files = summary.files_changed.len();
-            format!("{} ({} files)", summary.headline, files)
-        };
-
-        return finish_legacy(cwd, &commit_message, &summary.files_to_stage, dry_run, full);
+        let commit_message = legacy_commit_message(&summary, files.len(), full);
+        return finish_legacy(repo.root(), &commit_message, &files, dry_run, full);
     }
 
     // Show what we're about to commit
@@ -6281,8 +6282,31 @@ fn stage_finish_plan(
     Ok(outcome)
 }
 
+/// Finding 255: the subject of a finish with no completed spec counts the
+/// files it stages; with no seals at all it says the changes are not in
+/// any seal, never "no changes". `--full` keeps the summary body.
+fn legacy_commit_message(
+    summary: &writ_core::repo::SummaryOutput,
+    files: usize,
+    full: bool,
+) -> String {
+    let headline = if summary.headline == "writ: no changes" {
+        "writ: changes not in any seal"
+    } else {
+        summary.headline.as_str()
+    };
+    let subject = format!(
+        "{headline} ({files} file{})",
+        if files == 1 { "" } else { "s" }
+    );
+    match summary.commit_message.split_once("\n\n") {
+        Some((_, body)) if full => format!("{subject}\n\n{body}"),
+        _ => subject,
+    }
+}
+
 fn finish_legacy(
-    cwd: &Path,
+    root: &Path,
     commit_message: &str,
     files_to_stage: &[String],
     dry_run: bool,
@@ -6293,7 +6317,7 @@ fn finish_legacy(
     if dry_run {
         println!("DRY RUN — would execute:");
         println!();
-        println!("  git add .");
+        println!("  git add -- <the {} file(s) below>", files_to_stage.len());
         println!(
             "  git commit -m \"{}\"",
             commit_message.lines().next().unwrap_or("")
@@ -6313,10 +6337,10 @@ fn finish_legacy(
         return Ok(());
     }
 
-    // Use GitOps for the actual commit
+    // Finding 255: stage exactly the list the dry run prints.
     use writ_core::git_ops::{Git2Ops, GitOps};
-    let git = Git2Ops::open(cwd)?;
-    git.stage_all()?;
+    let git = Git2Ops::open(root)?;
+    writ_core::git_ops::stage_exact(root, files_to_stage)?;
 
     if !git.has_staged_changes()? {
         println!("Nothing to commit — working tree clean.");

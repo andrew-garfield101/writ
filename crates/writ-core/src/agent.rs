@@ -324,9 +324,26 @@ pub mod session {
     /// The session process for this process (see [`session_process`]), or
     /// None when the process table cannot be read.
     pub fn current_session_process() -> Option<ProcInfo> {
-        let table = process_table()?;
-        let chain = ancestors(&table, std::process::id());
-        session_process(&chain).cloned()
+        session_process_for(&process_table()?, std::process::id())
+    }
+
+    /// The session process for `pid` in `table`: [`session_process`] over
+    /// its ancestors, or, when no ancestor qualifies (finding 275: the
+    /// parent is gone, ppid 1, as when run detached, under nohup, launchd or
+    /// systemd, or as a container's first process), `pid` itself unless its
+    /// name is on the pass-through list. A long-lived in-process caller
+    /// (Python, MCP) holds its claim for as long as it runs; a `writ` CLI
+    /// exits at once, so its own pid would read as a dead holder.
+    pub fn session_process_for(table: &[ProcInfo], pid: u32) -> Option<ProcInfo> {
+        let chain = ancestors(table, pid);
+        if let Some(s) = session_process(&chain) {
+            return Some(s.clone());
+        }
+        table
+            .iter()
+            .find(|p| p.pid == pid)
+            .filter(|p| !PASS_THROUGH.contains(&base(&p.comm).as_str()))
+            .cloned()
     }
 
     /// The whole process table, or None without `ps` (non-Unix). A read
@@ -1134,6 +1151,40 @@ mod session_tests {
         let t = parse_ps(PS);
         let s = session_process(&ancestors(&t, 420)).cloned().unwrap();
         assert_eq!(s.pid, 400);
+    }
+
+    /// Finding 275: a process whose parent is gone (ppid 1: run detached,
+    /// under nohup, launchd, systemd, or as a container's first process)
+    /// has no ancestor to stand for the session. A long-lived in-process
+    /// caller (Python, MCP) is then the session itself; a `writ` CLI is not
+    /// (it exits at once, so its pid would read as a dead holder).
+    #[test]
+    fn f275_with_no_qualifying_ancestor_the_process_itself_is_the_session() {
+        let mut t = parse_ps(PS);
+        t.push(p(500, 1, "Mon Oct  5 11:00:00 2026", "/usr/bin/python3.11"));
+        t.push(p(600, 1, "Mon Oct  5 11:00:00 2026", "/bin/zsh"));
+        t.push(p(610, 600, "Mon Oct  5 11:00:01 2026", "python3"));
+        t.push(p(510, 1, "Mon Oct  5 11:00:00 2026", "/usr/local/bin/writ"));
+        t.push(p(700, 600, "Mon Oct  5 11:00:02 2026", "writ"));
+        let s = session_process_for(&t, 500).unwrap();
+        assert_eq!((s.pid, s.start.as_str()), (500, "Mon Oct  5 11:00:00 2026"));
+        assert_eq!(
+            session_process_for(&t, 610).unwrap().pid,
+            610,
+            "only a shell above it"
+        );
+        assert!(
+            session_process_for(&t, 510).is_none(),
+            "an orphaned writ CLI"
+        );
+        assert!(
+            session_process_for(&t, 700).is_none(),
+            "writ under a shell only"
+        );
+        assert!(session_process_for(&t, 999).is_none(), "not in the table");
+        // A qualifying ancestor still wins.
+        assert_eq!(session_process_for(&t, 300).unwrap().pid, 100);
+        assert_eq!(session_process_for(&t, 420).unwrap().pid, 400);
     }
 
     #[test]

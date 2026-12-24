@@ -40,7 +40,9 @@ claude -c "writ spec claim ghost --agent ghost-session && :" > /dev/null
 claude -c "writ spec claim live --agent live-session && echo '{\"hook_event_name\":\"SessionEnd\",\"reason\":\"other\"}' | sh -c \"\$END_HOOK\" && sleep 60" > /dev/null 2>&1 &
 live_pid=$!; trap 'kill $live_pid 2>/dev/null || true' EXIT
 for _ in $(seq 50); do ls .writ/agents/claudecode/ended/*.json > /dev/null 2>&1 && break; sleep 0.1; done
-writ spec claim far --agent far-session > /dev/null
+# Finding 275: claim under a session like the others, so the record holds a pid
+# however this check is launched (a detached plain writ records none by design).
+claude -c "writ spec claim far --agent far-session && :" > /dev/null
 python3 - <<'PY'
 import json
 p = ".writ/specs/far.json"; d = json.load(open(p)); d["claimed_host"] = "other-host.invalid"

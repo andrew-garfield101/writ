@@ -144,7 +144,6 @@ fn unsealed_edit(tag: &str) -> Project {
 // ── (a) the six init paths trust git ───────────────────────────────────
 
 #[test]
-#[ignore = "finding 255: a .gitignore committed by hand is still pending to writ (0.4.7 item 18, Amis)"]
 fn f255_a_gitignore_git_has_committed_is_not_pending_or_offered() {
     let p = Project::new("trust");
     let v: serde_json::Value =
@@ -171,7 +170,6 @@ fn f255_a_gitignore_git_has_committed_is_not_pending_or_offered() {
 // ── (b) the dry run's list is what finish commits ──────────────────────
 
 #[test]
-#[ignore = "finding 255: finish --dry-run lists different files than finish -y commits (0.4.7 item 18, Amis)"]
 fn f255_dry_run_list_equals_the_files_finish_commits() {
     let p = unsealed_edit("same-list");
     let dry = p.ok(None, &["finish", "--dry-run"]);
@@ -192,7 +190,6 @@ fn f255_dry_run_list_equals_the_files_finish_commits() {
 // ── (c) never a "no changes (0 files)" commit ──────────────────────────
 
 #[test]
-#[ignore = "finding 255: finish makes a 'writ: no changes (0 files)' commit (0.4.7 item 18, Amis)"]
 fn f255_nothing_to_stage_is_nothing_to_commit_and_head_does_not_move() {
     let p = Project::new("empty");
     let before = p.head();
@@ -215,7 +212,6 @@ fn f255_nothing_to_stage_is_nothing_to_commit_and_head_does_not_move() {
 // ── (d) the subject's count is the commit's ────────────────────────────
 
 #[test]
-#[ignore = "finding 255: the finish subject's file count is not the number of files committed (0.4.7 item 18, Amis)"]
 fn f255_subject_file_count_equals_the_files_in_the_commit() {
     let p = unsealed_edit("count");
     let before = p.head();

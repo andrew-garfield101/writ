@@ -629,12 +629,20 @@ class TestInitSessionStartHook:
 BRIEF_HOOK_BUDGET = 2048  # bytes injected per session, preamble included
 
 
-def _init_with_dev_writ_on_path(root: Path) -> None:
-    """Run init with the dev binary first on PATH, so `which writ` finds it."""
+def _init_with_dev_writ_on_path(root: Path) -> dict:
+    """Run init with the dev binary first on PATH, so `which writ` finds it.
+
+    Returns that environment: since finding 233 a hook finds writ when it
+    runs (WRIT_BIN, then PATH), so a test that runs a hook must run it in
+    this environment too, or it runs whatever writ the machine has (a brew
+    writ locally, none on CI) instead of the one under test.
+    """
     env = dict(os.environ)
+    env.pop("WRIT_BIN", None)
     env["PATH"] = f"{Path(WRIT_BIN).parent}{os.pathsep}{env.get('PATH', '')}"
     subprocess.run([WRIT_BIN, "init", "-y"], cwd=str(root), env=env,
                    capture_output=True, text=True, check=True)
+    return env
 
 
 def _git_repo(root: Path) -> None:
@@ -651,10 +659,10 @@ class TestSessionStartHookEndToEnd:
 
     def test_session_start_hook_runs_and_emits_brief_within_budget(self, tmp_path: Path):
         _git_repo(tmp_path)
-        _init_with_dev_writ_on_path(tmp_path)
+        env = _init_with_dev_writ_on_path(tmp_path)
         (command,) = _writ_hook_commands(_settings(tmp_path), "SessionStart")
 
-        result = subprocess.run(["bash", "-c", command], cwd=str(tmp_path),
+        result = subprocess.run(["bash", "-c", command], cwd=str(tmp_path), env=env,
                                 capture_output=True, text=True, timeout=10)
 
         assert result.returncode == 0, result.stderr

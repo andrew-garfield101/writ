@@ -196,11 +196,6 @@ EXPECTED_IGNORED = {
     "f136_info_note_on_a_committed_spec_survives_the_bound_in_both_tiers",  # 136 info variant (Haris)
     "repo::tests::f222_concurrent_seals_and_updates_lose_no_sealed_by",  # 222: fix built and held out of 0.4.6 (7% over the 50x5 line); remove when 222 proper lands
     # Sprint 8 (0.4.5), assertions before the code (Bri, harness-0-4-5); remove each as it lands.
-    # Sprint 11 (0.4.7) item 18, finding 255 (finish_stages_255.rs, Bri, assert-255); remove when item 18 lands.
-    "f255_a_gitignore_git_has_committed_is_not_pending_or_offered",  # 255
-    "f255_dry_run_list_equals_the_files_finish_commits",  # 255
-    "f255_nothing_to_stage_is_nothing_to_commit_and_head_does_not_move",  # 255
-    "f255_subject_file_count_equals_the_files_in_the_commit",  # 255
     # Sprint 11 (0.4.7) item 19, finding 263 (ignored_paths_263.rs, Bri, assert-263); remove when item 19 lands.
     "f263_a_skipped_hook_firing_leaves_no_empty_auto_spec",  # 263
     "f263_finish_dry_run_never_stages_a_worktree_or_ignored_path",  # 263

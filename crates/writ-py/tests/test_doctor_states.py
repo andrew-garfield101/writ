@@ -248,6 +248,10 @@ def test_stale_claim_idle_holder(project: Project):
     spec_path = project.root / ".writ" / "specs" / "sa.json"
     doc = json.loads(spec_path.read_text())
     doc["claimed_host"] = "other-host.invalid"
+    # Finding 275: the record carries a pid and its start time whatever the
+    # runner's process tree, so the host branch is what this test asserts.
+    doc["claimed_pid"] = os.getpid()
+    doc["claimed_pid_start"] = "Mon Oct  5 09:00:00 2026"
     spec_path.write_text(json.dumps(doc, indent=2))
 
     r = project.doctor()

@@ -3692,7 +3692,7 @@ impl Repository {
                 .collect();
 
             for change in &working.changes {
-                if !sealed_files.contains(&change.path) {
+                if !sealed_files.contains(&change.path) && !self.git_has_unchanged(&change.path) {
                     untracked_changes.push(change.path.clone());
                 }
             }
@@ -3721,6 +3721,22 @@ impl Repository {
             untracked_changes,
             specless,
         })
+    }
+
+    /// Finding 255: for the files `writ init` generates, status trusts git:
+    /// one git has committed and that is unchanged on disk is not a pending
+    /// change, even when writ's baseline was imported before init wrote it.
+    fn git_has_unchanged(&self, path: &str) -> bool {
+        #[cfg(feature = "bridge")]
+        {
+            crate::template::is_generated(path)
+                && crate::git_ops::committed_and_unchanged(&self.root, path)
+        }
+        #[cfg(not(feature = "bridge"))]
+        {
+            let _ = path;
+            false
+        }
     }
 
     /// Load a spec by ID.

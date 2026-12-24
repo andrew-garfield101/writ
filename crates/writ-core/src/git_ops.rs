@@ -464,6 +464,101 @@ fn index_entry_add(
 #[cfg(feature = "bridge")]
 pub use git2_impl::Git2Ops;
 
+/// Finding 255: the paths a commit of the working tree would hold, as git
+/// sees them: staged or unstaged changes against HEAD (new, modified,
+/// deleted, renamed, type changed) and untracked files, never a path git
+/// ignores. Sorted. `writ finish` with no completed spec computes this once,
+/// prints it in the dry run and stages exactly it.
+#[cfg(feature = "bridge")]
+pub fn working_tree_commit_paths(root: &Path) -> WritResult<Vec<String>> {
+    Ok(working_tree_changes(root)?
+        .into_iter()
+        .map(|(p, _)| p)
+        .collect())
+}
+
+/// [`working_tree_commit_paths`] with, per path, whether git does not track
+/// it at all (untracked and not staged).
+#[cfg(feature = "bridge")]
+pub fn working_tree_changes(root: &Path) -> WritResult<Vec<(String, bool)>> {
+    use git2::{Status, StatusOptions};
+    let repo = git2::Repository::open(root)
+        .map_err(|e| WritError::Other(format!("failed to open git repository: {e}")))?;
+    let mut opts = StatusOptions::new();
+    opts.include_untracked(true)
+        .recurse_untracked_dirs(true)
+        .include_ignored(false)
+        .include_unmodified(false)
+        .exclude_submodules(true);
+    let statuses = repo
+        .statuses(Some(&mut opts))
+        .map_err(|e| WritError::Other(format!("failed to read git status: {e}")))?;
+    let changed = Status::INDEX_NEW
+        | Status::INDEX_MODIFIED
+        | Status::INDEX_DELETED
+        | Status::INDEX_RENAMED
+        | Status::INDEX_TYPECHANGE
+        | Status::WT_NEW
+        | Status::WT_MODIFIED
+        | Status::WT_DELETED
+        | Status::WT_RENAMED
+        | Status::WT_TYPECHANGE;
+    let mut paths: Vec<(String, bool)> = statuses
+        .iter()
+        .filter(|e| e.status().intersects(changed))
+        .filter_map(|e| {
+            let untracked = e.status() == Status::WT_NEW;
+            e.path().map(|p| (p.to_string(), untracked))
+        })
+        .collect();
+    paths.sort();
+    paths.dedup_by(|a, b| a.0 == b.0);
+    Ok(paths)
+}
+
+/// Finding 255: stage exactly `paths` from the working tree: a path on disk
+/// is added, a path gone from disk is removed from the index. Returns how
+/// many were staged.
+#[cfg(feature = "bridge")]
+pub fn stage_exact(root: &Path, paths: &[String]) -> WritResult<usize> {
+    let repo = git2::Repository::open(root)
+        .map_err(|e| WritError::Other(format!("failed to open git repository: {e}")))?;
+    let mut index = repo
+        .index()
+        .map_err(|e| WritError::Other(format!("failed to read git index: {e}")))?;
+    for path in paths {
+        let rel = Path::new(path);
+        let result = if root.join(rel).exists() {
+            index.add_path(rel)
+        } else {
+            index.remove_path(rel)
+        };
+        result.map_err(|e| WritError::Other(format!("failed to stage '{path}': {e}")))?;
+    }
+    index
+        .write()
+        .map_err(|e| WritError::Other(format!("failed to write git index: {e}")))?;
+    Ok(paths.len())
+}
+
+/// Finding 255: true when git tracks `path` and the working tree file is
+/// what HEAD and the index hold (git status shows nothing for it).
+#[cfg(feature = "bridge")]
+pub fn committed_and_unchanged(root: &Path, path: &str) -> bool {
+    let Ok(repo) = git2::Repository::open(root) else {
+        return false;
+    };
+    let tracked = repo
+        .head()
+        .ok()
+        .and_then(|h| h.peel_to_tree().ok())
+        .is_some_and(|t| t.get_path(Path::new(path)).is_ok());
+    tracked
+        && repo
+            .status_file(Path::new(path))
+            .is_ok_and(|s| s.is_empty())
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -474,6 +569,44 @@ mod tests {
     use super::*;
     use std::fs;
     use tempfile::tempdir;
+
+    /// Finding 255: the commit paths are git's view (untracked and
+    /// modified, never ignored or unchanged), staged exactly, deletions too.
+    #[test]
+    fn f255_commit_paths_are_gits_view_and_stage_exact_stages_them() {
+        let dir = tempdir().unwrap();
+        let repo = init_git_repo(dir.path());
+        fs::write(dir.path().join(".gitignore"), "build/\n").unwrap();
+        fs::write(dir.path().join("keep.txt"), "k\n").unwrap();
+        fs::write(dir.path().join("gone.txt"), "g\n").unwrap();
+        let ops = Git2Ops::open(dir.path()).unwrap();
+        ops.stage_files(&[".gitignore", "keep.txt", "gone.txt"])
+            .unwrap();
+        ops.commit("base").unwrap();
+        assert!(committed_and_unchanged(dir.path(), ".gitignore"));
+        assert!(!committed_and_unchanged(dir.path(), "new.txt"));
+        fs::create_dir_all(dir.path().join("build")).unwrap();
+        fs::write(dir.path().join("build/out"), "o\n").unwrap();
+        fs::write(dir.path().join("new.txt"), "n\n").unwrap();
+        fs::write(dir.path().join("keep.txt"), "k2\n").unwrap();
+        fs::remove_file(dir.path().join("gone.txt")).unwrap();
+        let paths = working_tree_commit_paths(dir.path()).unwrap();
+        assert_eq!(paths, vec!["gone.txt", "keep.txt", "new.txt"]);
+        let untracked: Vec<String> = working_tree_changes(dir.path())
+            .unwrap()
+            .into_iter()
+            .filter(|(_, u)| *u)
+            .map(|(p, _)| p)
+            .collect();
+        assert_eq!(untracked, vec!["new.txt"]);
+        assert!(!committed_and_unchanged(dir.path(), "keep.txt"));
+        stage_exact(dir.path(), &paths).unwrap();
+        ops.commit("work").unwrap();
+        assert!(working_tree_commit_paths(dir.path()).unwrap().is_empty());
+        let head = repo.head().unwrap().peel_to_tree().unwrap();
+        assert!(head.get_path(Path::new("gone.txt")).is_err());
+        assert!(head.get_path(Path::new("new.txt")).is_ok());
+    }
 
     fn init_git_repo(dir: &Path) -> git2::Repository {
         let repo = git2::Repository::init(dir).unwrap();

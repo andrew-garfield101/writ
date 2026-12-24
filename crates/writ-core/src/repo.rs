@@ -196,10 +196,33 @@ pub struct SealRefusedEvent {
     /// Finding 203: the agents whose sealed lines the refusal protected.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub other_agents: Vec<String>,
+    /// Finding 226: the refused writer's own spec. Absent on records
+    /// written before 0.4.7, whose `specs` meant different things.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_spec: Option<String>,
+    /// Finding 226: the specs whose sealed lines the refusal kept: the other
+    /// specs for a foreign line refusal, the refuser's own for an own line
+    /// refusal. Absent when the refusal is not about lines, and on records
+    /// written before 0.4.7.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protected_specs: Option<Vec<String>>,
 }
 
 fn is_zero(n: &usize) -> bool {
     *n == 0
+}
+
+/// Finding 226: the specs whose sealed lines a line refusal kept, sorted
+/// and deduped; None for a refusal that is not about lines.
+fn protected_specs_of(err: &WritError) -> Option<Vec<String>> {
+    let mut specs: Vec<String> = match err {
+        WritError::ForeignLinesRemoved { losses } => losses.iter().map(|l| l.0.clone()).collect(),
+        WritError::OwnLinesRemoved { spec_id, .. } => vec![spec_id.clone()],
+        _ => return None,
+    };
+    specs.sort();
+    specs.dedup();
+    Some(specs)
 }
 
 /// Snapshot of git working tree state, used by install().
@@ -2281,6 +2304,7 @@ impl Repository {
         };
         other_agents.sort();
         other_agents.dedup();
+        let protected_specs = protected_specs_of(err);
         let logger = crate::security::SecurityEventLogger::new(&self.writ_dir);
         let _ = logger.emit_record(&SealRefusedEvent {
             timestamp: Utc::now(),
@@ -2293,6 +2317,8 @@ impl Repository {
             files: paths.to_vec(),
             lines,
             other_agents,
+            own_spec: spec_id.map(str::to_string),
+            protected_specs,
         });
     }
 
@@ -2713,16 +2739,22 @@ impl Repository {
         match self.load_spec(spec_id) {
             Ok(spec) => Ok(Some(spec)),
             Err(WritError::SpecNotFound(_)) => Ok(None),
-            Err(e) => Err(WritError::SpecUnreadable {
-                spec_id: spec_id.to_string(),
-                detail: format!(
-                    "{}: {e}",
-                    self.writ_dir
-                        .join("specs")
-                        .join(format!("{spec_id}.json"))
-                        .display()
-                ),
-            }),
+            Err(e) => Err(self.spec_unreadable(spec_id, &e)),
+        }
+    }
+
+    /// Finding 218 / 227: the error for a spec record that exists but could
+    /// not be read, naming the file and the read or parse error.
+    fn spec_unreadable(&self, spec_id: &str, err: &WritError) -> WritError {
+        WritError::SpecUnreadable {
+            spec_id: spec_id.to_string(),
+            detail: format!(
+                "{}: {err}",
+                self.writ_dir
+                    .join("specs")
+                    .join(format!("{spec_id}.json"))
+                    .display()
+            ),
         }
     }
 
@@ -3715,10 +3747,14 @@ impl Repository {
             return Err(WritError::InvalidInput("spec ID cannot be empty".into()));
         }
 
-        // Try exact ID match first (fast path, no listing needed).
-        if let Ok(spec) = self.load_spec(input) {
-            return Ok(spec);
-        }
+        // Try exact ID match first (fast path, no listing needed). Finding
+        // 227: a record that exists but cannot be read is remembered, so a
+        // failed resolution names it instead of saying "spec not found".
+        let unreadable = match self.load_spec(input) {
+            Ok(spec) => return Ok(spec),
+            Err(WritError::SpecNotFound(_)) => None,
+            Err(e) => Some(self.spec_unreadable(input, &e)),
+        };
 
         // Load all specs for prefix/slug matching.
         let specs = self.list_specs()?;
@@ -3780,7 +3816,7 @@ impl Repository {
         }
 
         if candidates.is_empty() {
-            Err(WritError::SpecNotFound(input.to_string()))
+            Err(unreadable.unwrap_or_else(|| WritError::SpecNotFound(input.to_string())))
         } else {
             Err(WritError::AmbiguousSpec {
                 input: input.to_string(),

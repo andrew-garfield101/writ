@@ -297,6 +297,12 @@ pub struct ReceiptRefusal {
     pub reason: String,
     pub specs: Vec<String>,
     pub files: Vec<String>,
+    /// Finding 226: the refuser's own spec, when the record says it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_spec: Option<String>,
+    /// Finding 226: the specs whose lines the refusal kept, when recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protected_specs: Option<Vec<String>>,
 }
 
 /// The receipt.
@@ -598,6 +604,10 @@ fn refusals_in(
         specs: Vec<String>,
         #[serde(default)]
         files: Vec<String>,
+        #[serde(default)]
+        own_spec: Option<String>,
+        #[serde(default)]
+        protected_specs: Option<Vec<String>>,
     }
     let path = writ_dir.join("security").join("events.jsonl");
     let Ok(text) = std::fs::read_to_string(&path) else {
@@ -614,7 +624,11 @@ fn refusals_in(
         let kind = match e.event_type.as_str() {
             crate::doctor::EVENT_FINISH_REFUSED => "finish",
             crate::repo::EVENT_SEAL_REFUSED
-                if e.specs.iter().any(|s| wanted.contains(s.as_str()))
+                if e.specs
+                    .iter()
+                    .chain(e.own_spec.iter())
+                    .chain(e.protected_specs.iter().flatten())
+                    .any(|s| wanted.contains(s.as_str()))
                     || e.files.iter().any(|f| committed_paths.contains(f.as_str())) =>
             {
                 "seal"
@@ -631,6 +645,8 @@ fn refusals_in(
             reason: e.reason.as_str().unwrap_or_default().to_string(),
             specs: e.specs,
             files: e.files,
+            own_spec: e.own_spec,
+            protected_specs: e.protected_specs,
         });
     }
     out.sort_by_key(|r| r.at);
@@ -966,22 +982,41 @@ fn spec_line(s: &ReceiptSpec, max_words: Option<usize>) -> String {
 
 fn refusal_line(r: &ReceiptRefusal) -> String {
     format!(
-        "{} refused {} for {} ({}): specs {}{}",
+        "{} refused {} for {} ({}): {}{}",
         r.kind,
         r.at.format("%Y-%m-%d %H:%M UTC"),
         r.agent.as_deref().unwrap_or("unknown"),
         r.reason,
-        if r.specs.is_empty() {
-            "none".to_string()
-        } else {
-            r.specs.join(", ")
-        },
+        refusal_specs(r),
         if r.files.is_empty() {
             String::new()
         } else {
             format!("; files {}", r.files.join(", "))
         }
     )
+}
+
+/// Finding 226: which spec is which. A seal refusal that records its own
+/// spec says "on <own>", plus "would drop lines of <protected>" for a line
+/// refusal; a seal record from before 0.4.7 keeps the old "specs" wording
+/// and says its meaning was not recorded, never a guess.
+fn refusal_specs(r: &ReceiptRefusal) -> String {
+    let joined = |v: &[String]| {
+        if v.is_empty() {
+            "none".to_string()
+        } else {
+            v.join(", ")
+        }
+    };
+    match (&r.own_spec, &r.protected_specs) {
+        (Some(own), Some(kept)) => format!("on {own}, would drop lines of {}", joined(kept)),
+        (Some(own), None) => format!("on {own}"),
+        (None, Some(kept)) => format!("would drop lines of {}", joined(kept)),
+        (None, None) if r.kind == "seal" => {
+            format!("specs {} (spec meaning not recorded)", joined(&r.specs))
+        }
+        (None, None) => format!("specs {}", joined(&r.specs)),
+    }
 }
 
 fn capped<T>(items: &[T], f: impl Fn(&T) -> String, out: &mut Vec<String>) {

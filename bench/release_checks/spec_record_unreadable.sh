@@ -6,13 +6,11 @@
 #    was written, because a seal never lands without its spec record.""
 #
 # A project set up by `writ init -y`; agent alpha claims spec s; s's record
-# (.writ/specs/s.json) is truncated to invalid JSON before the seal. Through the
-# CLI the record is read while the seal resolves its spec, so the refusal there
-# is "spec not found: 's'" (an explicit --spec) or "No active spec" (alpha's
-# claim no longer readable), not the core's 218 message; the Python API
-# (`Repository.seal(spec_id='s')`) and a record that goes bad after the CLI
-# resolved it print "seal refused: the record of spec 's' could not be read
-# (...)" (Rust f218_* tests; probe in evidence/0.4.6-release-checks-freeze1).
+# (.writ/specs/s.json) is truncated to invalid JSON before the seal. Since
+# 0.4.7 (finding 227) an explicit --spec on the CLI, the MCP writ_seal tool and
+# the Python API all print "seal refused: the record of spec 's' could not be
+# read (<file>: <error>)", never "spec not found"; alpha's seal with no --spec
+# (its claim no longer readable) still refuses with "No active spec".
 # What this script holds the binary to is the behavior: every CLI seal refuses
 # and writes nothing, or (--auto, the hook's command) lands on a spec whose
 # record reads and lists it. Never a seal without its record. Control: with
@@ -87,8 +85,10 @@ n_before = seal_count(root)
 seal = ["seal", "-s", "x", "--agent", "alpha", "--spec", "s", "--paths", "a.txt"]
 p = run(root, WRIT, *seal, agent="alpha")
 out = p.stdout + p.stderr
-chk("2 a --spec seal on the unreadable record is refused, naming spec 's'",
-    p.returncode != 0 and "'s'" in out, f"rc {p.returncode}: {out[:300]}")
+chk("2 a --spec seal on the unreadable record is refused, naming spec 's', the file and 'could not be read' (227)",
+    p.returncode != 0 and "'s'" in out and ".writ/specs/s.json" in out
+    and "could not be read" in out and "spec not found" not in out,
+    f"rc {p.returncode}: {out[:300]}")
 p = run(root, WRIT, "seal", "-s", "x", "--agent", "alpha", "--paths", "a.txt", agent="alpha")
 chk("3 alpha's seal with no --spec (its claim unreadable) is refused",
     p.returncode != 0, f"rc {p.returncode}: {(p.stdout + p.stderr)[:300]}")

@@ -355,7 +355,6 @@ fn assert_foreign_event(e: &Value) {
 // ── 226: the event carries both ids, each with one meaning ─────────────
 
 #[test]
-#[ignore = "finding 226: a refusal records one spec id with two meanings (0.4.7 item 10, Amis)"]
 fn f226_hook_foreign_refusal_records_own_spec_and_protected_specs() {
     let p = foreign_shape("hook");
     let told = p.edit(ALPHA, "sess-a", "Write");
@@ -366,7 +365,6 @@ fn f226_hook_foreign_refusal_records_own_spec_and_protected_specs() {
 }
 
 #[test]
-#[ignore = "finding 226: a refusal records one spec id with two meanings (0.4.7 item 10, Amis)"]
 fn f226_hand_foreign_refusal_records_own_spec_and_protected_specs() {
     let p = foreign_shape("hand");
     let out = hand_seal(&p, ALPHA, "sa", &[]);
@@ -377,7 +375,6 @@ fn f226_hand_foreign_refusal_records_own_spec_and_protected_specs() {
 }
 
 #[test]
-#[ignore = "finding 226: the receipt line does not say which spec is which (0.4.7 item 10, Amis)"]
 fn f226_receipt_says_on_own_spec_would_drop_lines_of_protected_specs() {
     let p = foreign_shape("receipt");
     assert_eq!(
@@ -399,7 +396,6 @@ fn f226_receipt_says_on_own_spec_would_drop_lines_of_protected_specs() {
 /// version is on disk (bravo seals it with the foreign check switched off
 /// for that one seal, the fixture switch of ruling 183).
 #[test]
-#[ignore = "finding 226: an own line refusal does not say its own spec is the protected one (0.4.7 item 10, Amis)"]
 fn f226_own_line_refusal_lists_its_own_spec_as_protected() {
     let p = Project::new("own");
     p.spec("sa", ALPHA);
@@ -441,7 +437,6 @@ fn f226_own_line_refusal_lists_its_own_spec_as_protected() {
 /// receipt prints today's line and says the meaning was not recorded,
 /// never a guessed "on ..., would drop lines of ...".
 #[test]
-#[ignore = "finding 226: an old refusal record is printed as if its spec meant one thing (0.4.7 item 10, Amis)"]
 fn f226_old_record_without_the_fields_says_spec_meaning_not_recorded() {
     let p = foreign_shape("old");
     assert_eq!(p.edit(ALPHA, "sess-a", "Write").len(), 1, "fixture");
@@ -541,7 +536,6 @@ fn unreadable(tag: &str) -> Project {
 }
 
 #[test]
-#[ignore = "finding 227: seal --spec on an unreadable record says 'spec not found' (0.4.7 item 10, Amis)"]
 fn f227_cli_seal_names_the_unreadable_record_and_its_error() {
     let p = unreadable("cli");
     let before = p.seals().len();

@@ -37,9 +37,6 @@ def test_seal_on_an_unreadable_spec_record_names_the_file_and_error(tmp_path):
     assert len(repo.log()) == before, "nothing was written"
 
 
-@pytest.mark.xfail(strict=True, reason="finding 257: the Python binding seals under a spec id "
-                   "with no record, where the CLI refuses with 'spec not found' (0.4.7 item 10, "
-                   "Amis); strict, so the marker comes off when it lands")
 def test_seal_on_a_missing_spec_says_not_found_like_the_cli(tmp_path):
     """257: an unknown spec_id is refused like the CLI does, and nothing is
     written."""

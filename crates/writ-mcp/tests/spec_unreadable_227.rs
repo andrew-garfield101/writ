@@ -50,7 +50,6 @@ fn run(bin: &Path, dir: &Path, args: &[&str]) {
 }
 
 #[test]
-#[ignore = "finding 227: writ_seal on an unreadable spec record says 'spec not found' (0.4.7 item 10, Amis)"]
 fn f227_mcp_seal_names_the_unreadable_record_and_its_error() {
     let Some(bin) = writ_bin() else {
         eprintln!("no writ binary: set WRIT_BIN_UNDER_TEST or build writ-cli");

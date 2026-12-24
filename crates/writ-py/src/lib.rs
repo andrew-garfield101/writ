@@ -85,6 +85,14 @@ fn resolve_py_agent(
     Ok(AgentIdentity { id, agent_type })
 }
 
+/// Finding 257: the spec a binding seal names, resolved the way the CLI's
+/// `--spec` resolves it (id, id prefix, slug). An id with no record is
+/// refused with "spec not found"; a record that cannot be read is named
+/// with its error (227). The seal never runs in either case.
+fn resolve_seal_spec(repo: &writ_core::Repository, input: &str) -> PyResult<String> {
+    repo.resolve_spec(input).map(|s| s.id).map_err(writ_err)
+}
+
 fn parse_task_status(s: &str) -> PyResult<TaskStatus> {
     match s.to_lowercase().as_str() {
         "in-progress" | "inprogress" | "in_progress" => Ok(TaskStatus::InProgress),
@@ -339,8 +347,11 @@ impl PyRepository {
         };
 
         // SK.3b: Auto-scope spec_id when omitted and agent is not "human".
+        // Finding 257: an explicit spec_id resolves like the CLI's --spec,
+        // so an unknown id is refused ("spec not found") and an unreadable
+        // record is named (227); nothing is written either way.
         let spec_id = match spec_id {
-            Some(id) => Some(id),
+            Some(id) => Some(resolve_seal_spec(&self.inner, &id)?),
             None if agent_id != "human" => self.inner.resolve_spec_for_agent(None, agent_id).ok(),
             None => None,
         };
@@ -424,6 +435,9 @@ impl PyRepository {
             tests_failed,
             linted,
         };
+        let spec_id = spec_id
+            .map(|id| resolve_seal_spec(&self.inner, &id))
+            .transpose()?;
 
         let (seal, warning, scope) = self
             .inner

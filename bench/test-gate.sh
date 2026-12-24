@@ -199,18 +199,20 @@ EXPECTED_IGNORED = {
     # Sprint 11 (0.4.7) item 7, finding 236 (status_tty_236.rs, Bri, assert-236); remove when item 7 lands.
     "f236_status_at_a_tty_prints_the_human_first_screen",  # 236 i
     "f236_log_does_not_show_a_completed_specs_seal_as_in_progress_without_saying_when",  # 236 iii
-    # Sprint 11 (0.4.7) item 10, findings 226, 227 (refusal_spec_226.rs, Bri, assert-226-227); remove when item 10 lands.
-    "f226_hook_foreign_refusal_records_own_spec_and_protected_specs",  # 226
-    "f226_hand_foreign_refusal_records_own_spec_and_protected_specs",  # 226
-    "f226_receipt_says_on_own_spec_would_drop_lines_of_protected_specs",  # 226
-    "f226_own_line_refusal_lists_its_own_spec_as_protected",  # 226
-    "f226_old_record_without_the_fields_says_spec_meaning_not_recorded",  # 226
-    "f227_cli_seal_names_the_unreadable_record_and_its_error",  # 227
     # Sprint 11 (0.4.7) item 18, finding 255 (finish_stages_255.rs, Bri, assert-255); remove when item 18 lands.
     "f255_a_gitignore_git_has_committed_is_not_pending_or_offered",  # 255
     "f255_dry_run_list_equals_the_files_finish_commits",  # 255
     "f255_nothing_to_stage_is_nothing_to_commit_and_head_does_not_move",  # 255
     "f255_subject_file_count_equals_the_files_in_the_commit",  # 255
+    # Sprint 11 (0.4.7) item 19, finding 263 (ignored_paths_263.rs, Bri, assert-263); remove when item 19 lands.
+    "f263_a_skipped_hook_firing_leaves_no_empty_auto_spec",  # 263
+    "f263_finish_dry_run_never_stages_a_worktree_or_ignored_path",  # 263
+    "f263_finish_never_commits_a_worktree_or_ignored_path",  # 263
+    "f263_hand_seal_never_seals_a_path_inside_a_worktree",  # 263
+    "f263_hook_bash_write_in_a_worktree_is_not_sealed",  # 263
+    "f263_hook_edit_in_an_unignored_worktree_is_not_sealed",  # 263
+    "f263_hooks_log_records_the_skip_with_its_own_reason",  # 263
+    "f263_status_never_lists_a_worktree_or_ignored_path_as_pending",  # 263
     # Sprint 11 (0.4.7) item 8, finding 233 (hook_resolver_233.rs, Bri, assert-233); remove when item 8 lands.
     "f233_settings_from_path_a_seal_the_first_edit_with_writ_only_at_path_b",  # 233
     "f233_every_hook_command_is_one_resolver_line_in_the_ruled_order",  # 233

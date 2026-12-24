@@ -8,6 +8,7 @@ All tests in this file are marked @pytest.mark.live and will be
 skipped unless --live is passed.
 """
 
+import os
 import shutil
 import subprocess
 import time
@@ -41,16 +42,29 @@ PORTFOLIO_BLOG_PROMPT = (
 # Helpers
 # ---------------------------------------------------------------------------
 
+def _agent_env(writ_bin: str) -> dict[str, str]:
+    """The agent's environment: the writ under test first on PATH and as
+    WRIT_BIN, so the hooks Claude Code runs (WRIT_BIN, then PATH, then the
+    install locations; finding 233) run it and not a writ the machine has
+    (finding 276)."""
+    env = dict(os.environ)
+    env["WRIT_BIN"] = writ_bin
+    env["PATH"] = f"{Path(writ_bin).parent}{os.pathsep}{env.get('PATH', '')}"
+    return env
+
+
 def _run_claude_agent(
     claude_bin: str,
     cwd: Path,
     prompt: str,
+    writ_bin: str,
     timeout: int = 300,
 ) -> subprocess.CompletedProcess:
     """Launch a claude -p session with the given prompt."""
     return subprocess.run(
         [claude_bin, "-p", prompt, "--dangerously-skip-permissions"],
         cwd=cwd,
+        env=_agent_env(writ_bin),
         capture_output=True,
         text=True,
         timeout=timeout,
@@ -91,6 +105,7 @@ class TestSingleAgentAdoption:
                 claude_bin_required,
                 portfolio_project,
                 PORTFOLIO_BLOG_PROMPT,
+                writ_bin,
                 timeout=300,
             )
         except subprocess.TimeoutExpired:

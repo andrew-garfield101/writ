@@ -18,7 +18,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 W="$(rc_bin "${1:-$ROOT/target/release/writ}")"
 echo "binary: $W ($("$W" --version))"
 rc_setup .stale_release_scratch writ-stale-release "${2:-}"
-unset WRIT_AGENT_ID CLAUDECODE
+# WRIT_BIN (finding 276): hooks run it before PATH; this check steers PATH.
+unset WRIT_AGENT_ID CLAUDECODE WRIT_BIN
 # A session is a process named claude (sh under that name) that claims and exits.
 mkdir bin; ln -s "$W" bin/writ; ln -s /bin/sh bin/claude
 export PATH="$D/bin:/usr/bin:/bin:/usr/sbin:/sbin"

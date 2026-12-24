@@ -35,7 +35,8 @@ else
 fi
 cd "$D"; touch "$MARK"; D="$(pwd -P)"
 echo "scratch: $D"
-unset WRIT_AGENT_ID
+# WRIT_BIN (finding 276): hooks run it before PATH; this check steers PATH.
+unset WRIT_AGENT_ID WRIT_BIN
 
 # Two installs of the same build: "old" runs init, "kept" is what stays.
 mkdir -p old/bin kept/bin

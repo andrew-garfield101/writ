@@ -561,7 +561,6 @@ fn g263_hook_edit_in_an_ignored_worktree_is_not_sealed() {
 /// Clause 2: the same worktree with nothing ignored (Claude Code's
 /// default), Edit tool.
 #[test]
-#[ignore = "finding 263: the hook seals a path inside a nested worktree (0.4.7 item 19, Amis)"]
 fn f263_hook_edit_in_an_unignored_worktree_is_not_sealed() {
     let p = Project::new("hook-bare-wt", Shape::BareWorktree);
     p.edit(&p.wt(), WT_NEW, "new in worktree\n");
@@ -578,7 +577,6 @@ fn f263_hook_edit_in_an_unignored_worktree_is_not_sealed() {
 /// Clause 2, Bash: a Bash window opened in the worktree writes a file
 /// there (the command names it).
 #[test]
-#[ignore = "finding 263: a Bash write inside a nested worktree is sealed as a main path (0.4.7 item 19, Amis)"]
 fn f263_hook_bash_write_in_a_worktree_is_not_sealed() {
     let mut f = Failures::default();
     for shape in [Shape::BareWorktree, Shape::IgnoredWorktree] {
@@ -646,7 +644,6 @@ fn g263_hand_seal_never_seals_a_path_git_ignores() {
 }
 
 #[test]
-#[ignore = "finding 263: writ seal --paths seals a path inside a nested worktree (0.4.7 item 19, Amis)"]
 fn f263_hand_seal_never_seals_a_path_inside_a_worktree() {
     let mut f = Failures::default();
     for shape in [Shape::BareWorktree, Shape::IgnoredWorktree] {
@@ -683,7 +680,6 @@ fn f263_hand_seal_never_seals_a_path_inside_a_worktree() {
 /// A worktree's checkout and new files are not pending work in main, in
 /// status json or human.
 #[test]
-#[ignore = "finding 263: status lists files inside a nested worktree as pending (0.4.7 item 19, Amis)"]
 fn f263_status_never_lists_a_worktree_or_ignored_path_as_pending() {
     let mut f = Failures::default();
     let shapes = [
@@ -718,7 +714,6 @@ fn f263_status_never_lists_a_worktree_or_ignored_path_as_pending() {
 // ── Finish ─────────────────────────────────────────────────────────────
 
 #[test]
-#[ignore = "finding 263: finish --dry-run offers files inside a nested worktree (0.4.7 item 19, Amis)"]
 fn f263_finish_dry_run_never_stages_a_worktree_or_ignored_path() {
     let mut f = Failures::default();
     for shape in [
@@ -756,7 +751,6 @@ fn f263_finish_dry_run_never_stages_a_worktree_or_ignored_path() {
 /// commit carries no worktree path, git's index has none, and the
 /// worktree's own copy is untouched.
 #[test]
-#[ignore = "finding 263: finish commits a sealed worktree path onto main (0.4.7 item 19, Amis)"]
 fn f263_finish_never_commits_a_worktree_or_ignored_path() {
     let mut f = Failures::default();
     for shape in [
@@ -805,7 +799,6 @@ fn f263_finish_never_commits_a_worktree_or_ignored_path() {
 /// repo), it leaves no auto spec with no seals behind. On 41cb247 the
 /// ignored Edit is logged `unchanged` and an empty pending auto spec stays.
 #[test]
-#[ignore = "finding 263 (W4): a skipped hook firing leaves an empty auto spec (0.4.7 item 19, Amis)"]
 fn f263_a_skipped_hook_firing_leaves_no_empty_auto_spec() {
     let mut f = Failures::default();
     for shape in [
@@ -836,7 +829,6 @@ fn f263_a_skipped_hook_firing_leaves_no_empty_auto_spec() {
 /// The skip is recorded with its reason, and the two reasons differ: an
 /// ignored path says ignored; a path in a nested repo says so on its own.
 #[test]
-#[ignore = "finding 263: hooks.log has no skip record for an ignored or nested worktree path (0.4.7 item 19, Amis)"]
 fn f263_hooks_log_records_the_skip_with_its_own_reason() {
     let mut f = Failures::default();
 

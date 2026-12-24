@@ -43,7 +43,9 @@ NOTE_LINE = re.compile(r"^(\S+) \[(\w+)\] (.*)$")
 # a person's terminal, so no Claude session variable reaches writ and writ
 # resolves the identity it would give a person.
 SCRUB_PREFIXES = ("CLAUDE_CODE_", "CLAUDE_SESSION", "ANTHROPIC_SESSION", "CODEX_")
-SCRUB_EXACT = {"WRIT_AGENT_ID", "CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT"}
+# WRIT_BIN (finding 276): hooks run it before PATH, so an inherited one would
+# stand in for the writ the walker's PATH names.
+SCRUB_EXACT = {"WRIT_AGENT_ID", "CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT", "WRIT_BIN"}
 OUTPUT_KEEP = 20000
 READERS = {"cat", "less", "more", "head", "tail", "bat", "open", "sed", "Read", "WebFetch"}
 NONE_SURPRISE = re.compile(r"^\s*(none|nothing|no surprise)\b", re.I)

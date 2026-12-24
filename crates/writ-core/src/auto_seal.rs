@@ -560,12 +560,20 @@ fn seal_for(
     by_text: &[String],
     log: &HookLog,
 ) -> WritResult<Option<String>> {
-    let all: Vec<String> = paths.iter().chain(by_text).cloned().collect();
-    let Some(first) = all.first() else {
-        return Ok(None);
-    };
     let root = writ_dir.parent().unwrap_or(writ_dir).to_path_buf();
+    // Finding 263: a path git ignores, or one inside a nested repository (a
+    // worktree, an embedded repo), is never this repository's to seal; it
+    // is skipped with its reason before any spec is chosen, so a firing
+    // that touched only such paths leaves no auto spec behind.
+    let rules = crate::ignore::IgnoreRules::load(&root);
+    let paths = keep_sealable(&rules, tool, paths, log);
+    let by_text = keep_sealable(&rules, tool, by_text, log);
+    let (paths, by_text) = (paths.as_slice(), by_text.as_slice());
+    let all: Vec<String> = paths.iter().chain(by_text).cloned().collect();
     let mut touched = Touched::load(writ_dir, who);
+    if all.is_empty() && touched.due(&root).is_empty() {
+        return Ok(None);
+    }
     let repo = match open_checked(&root, hook_lock_wait(writ_dir)) {
         Ok(r) => r,
         Err(WritError::LockTimeout) => {
@@ -574,7 +582,11 @@ fn seal_for(
         }
         Err(e) => return Err(e),
     };
-    let spec = spec_for(&repo, who, input, first)?;
+    let due_first = touched.due(repo.root()).into_iter().next();
+    let Some(first) = all.first().cloned().or(due_first) else {
+        return Ok(None);
+    };
+    let spec = spec_for(&repo, who, input, &first)?;
     // Ruling 149 (2): seal what this identity left pending first (a lock
     // timeout, a refusal whose content has since changed, a Bash edit of a
     // touched file), then the new paths.
@@ -619,6 +631,44 @@ fn seal_for(
         (None, m) => m,
         (Some(t), Some(m)) => Some(format!("{t}\n{m}")),
     })
+}
+
+/// Finding 263: `paths` without the ones this repository never seals, each
+/// skipped one recorded in hooks.log with its own reason: `nested
+/// repository` for a path inside a directory that holds its own `.git`,
+/// `ignored` for a path git (or `.writignore`) ignores.
+fn keep_sealable(
+    rules: &crate::ignore::IgnoreRules,
+    tool: &str,
+    paths: &[String],
+    log: &HookLog,
+) -> Vec<String> {
+    let mut keep = Vec::with_capacity(paths.len());
+    for rel in paths {
+        let skip = match rules.embedded_repo_of(rel) {
+            Some(dir) => Some((
+                "nested repository",
+                format!(
+                    "inside {dir}, which holds its own .git (a worktree or an embedded repo): \
+                     its files belong to that repository, not this one"
+                ),
+            )),
+            None if rules.is_path_ignored(rel) => Some((
+                "ignored",
+                "git ignores this path (.gitignore, .git/info/exclude or the global excludes) \
+                 or .writignore does"
+                    .to_string(),
+            )),
+            None => None,
+        };
+        match skip {
+            Some((reason, detail)) => log
+                .write(json!({"tool": tool, "path": rel, "outcome": "skipped",
+                "reason": reason, "detail": detail})),
+            None => keep.push(rel.clone()),
+        }
+    }
+    keep
 }
 
 /// The time of this identity's earliest seal, from the specs it claimed or

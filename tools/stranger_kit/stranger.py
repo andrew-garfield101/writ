@@ -90,6 +90,8 @@ def agent_env(kit: dict, out: Path, **extra: str) -> dict:
     env = {k: v for k, v in os.environ.items()
            if k not in SCRUB_EXACT and not k.startswith(SCRUB_PREFIXES)}
     env["PATH"] = path_with_one_writ(Path(kit["writ"]), env.get("PATH", ""), out / ".path-mirror")
+    # Finding 276: hooks run WRIT_BIN before PATH; name the writ under test.
+    env["WRIT_BIN"] = os.path.abspath(kit["writ"])
     env.update(extra)
     return env
 

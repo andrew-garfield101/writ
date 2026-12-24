@@ -111,6 +111,8 @@ struct GitTracked {
     repo_root: PathBuf,
     paths: OnceLock<Arc<Vec<String>>>,
     git_ignored_dirs: Arc<Mutex<HashMap<String, bool>>>,
+    /// Finding 263: directories below the root that hold their own `.git`.
+    embedded_dirs: Arc<Mutex<HashMap<String, bool>>>,
 }
 
 impl GitTracked {
@@ -119,7 +121,22 @@ impl GitTracked {
             repo_root: repo_root.to_path_buf(),
             paths: OnceLock::new(),
             git_ignored_dirs: Arc::new(Mutex::new(HashMap::new())),
+            embedded_dirs: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    /// Finding 263: true when `dir` (repo relative, below the root) holds
+    /// its own `.git`, a directory or a worktree's `.git` file: a nested
+    /// repository whose files are its own, never this repository's.
+    fn is_embedded(&self, dir: &str) -> bool {
+        let dir = dir.trim_end_matches('/');
+        if dir.is_empty() {
+            return false;
+        }
+        let mut memo = self.embedded_dirs.lock().unwrap_or_else(|e| e.into_inner());
+        *memo
+            .entry(dir.to_string())
+            .or_insert_with(|| fs::symlink_metadata(self.repo_root.join(dir).join(".git")).is_ok())
     }
 
     /// Sorted, deduplicated index paths; empty when there is no readable
@@ -428,7 +445,7 @@ impl IgnoreRules {
     /// holds a tracked path is walked (finding 210). Use
     /// [`IgnoreRules::is_path_ignored`] for arbitrary paths.
     pub fn is_dir_ignored(&self, rel_path: &str) -> bool {
-        if is_always_ignored(rel_path) {
+        if is_always_ignored(rel_path) || self.is_embedded_dir(rel_path) {
             return true;
         }
         match self.decide(rel_path, true) {
@@ -436,6 +453,23 @@ impl IgnoreRules {
             Verdict::Ignored(Source::Git) => self.git_ignores(rel_path, true),
             _ => self.git_ignored_ancestor(rel_path) && self.git_ignores(rel_path, true),
         }
+    }
+
+    /// Finding 263: the nested repository `rel_path` lies in, when one of
+    /// its ancestor directories below the root holds its own `.git` (a git
+    /// worktree such as `.claude/worktrees/x`, a submodule, any embedded
+    /// repo). Such a path is never this repository's: never sealed, pending
+    /// or committed here. Only for rules loaded from a repo on disk.
+    pub fn embedded_repo_of(&self, rel_path: &str) -> Option<String> {
+        let rel = rel_path.trim_start_matches('/');
+        rel.match_indices('/')
+            .map(|(i, _)| &rel[..i])
+            .find(|dir| self.is_embedded_dir(dir))
+            .map(str::to_string)
+    }
+
+    fn is_embedded_dir(&self, rel_path: &str) -> bool {
+        self.git.as_ref().is_some_and(|g| g.is_embedded(rel_path))
     }
 
     /// Should the file at this repo-relative path be ignored?
@@ -461,7 +495,7 @@ impl IgnoreRules {
         if rel_path.is_empty() {
             return false;
         }
-        if is_always_ignored(rel_path) {
+        if is_always_ignored(rel_path) || self.embedded_repo_of(rel_path).is_some() {
             return true;
         }
         let mut git_hit = false;

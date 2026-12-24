@@ -506,6 +506,10 @@ pub fn working_tree_changes(root: &Path) -> WritResult<Vec<(String, bool)>> {
     let mut paths: Vec<(String, bool)> = statuses
         .iter()
         .filter(|e| e.status().intersects(changed))
+        // Finding 263: git lists a nested repository (a worktree, an
+        // embedded repo) as one untracked directory entry ending in '/';
+        // its files are that repository's, never staged here.
+        .filter(|e| !e.path().is_some_and(|p| p.ends_with('/')))
         .filter_map(|e| {
             let untracked = e.status() == Status::WT_NEW;
             e.path().map(|p| (p.to_string(), untracked))
@@ -599,6 +603,15 @@ mod tests {
             .map(|(p, _)| p)
             .collect();
         assert_eq!(untracked, vec!["new.txt"]);
+        // Finding 263: a nested repository is not a commit path.
+        let nested = dir.path().join("vendor/lib");
+        fs::create_dir_all(&nested).unwrap();
+        init_git_repo(&nested);
+        fs::write(nested.join("x.txt"), "x\n").unwrap();
+        assert_eq!(
+            working_tree_commit_paths(dir.path()).unwrap(),
+            vec!["gone.txt", "keep.txt", "new.txt"]
+        );
         assert!(!committed_and_unchanged(dir.path(), "keep.txt"));
         stage_exact(dir.path(), &paths).unwrap();
         ops.commit("work").unwrap();

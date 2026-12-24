@@ -681,6 +681,10 @@ class TestSessionStartHookEndToEnd:
         decoy = decoy_dir / "writ"
         decoy.write_text("#!/bin/sh\necho decoy\n")
         decoy.chmod(0o755)
+        # Finding 277: macOS checks a new executable on its first exec, and
+        # under load (cargo builds) that alone can pass the 10 s budget below.
+        # Pay it here, untimed.
+        subprocess.run([str(decoy)], capture_output=True)
         repo = tmp_path / "repo"
         repo.mkdir()
         env = dict(os.environ)

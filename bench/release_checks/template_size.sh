@@ -15,7 +15,8 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$HERE/_lib.sh"
 ROOT="$(cd "$HERE/../.." && pwd)"
 WRIT="$(rc_bin "${1:-$ROOT/target/release/writ}")"
-unset WRIT_AGENT_ID
+# WRIT_BIN (finding 276): hooks run it before PATH; this check steers PATH.
+unset WRIT_AGENT_ID WRIT_BIN
 rc_setup .template_size template-size "${2:-}"
 echo "binary: $WRIT ($("$WRIT" --version))"
 mkdir -p "$D/bin"; ln -s "$WRIT" "$D/bin/writ"; export RC_BIN_DIR="$D/bin"

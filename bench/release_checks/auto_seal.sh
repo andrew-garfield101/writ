@@ -416,23 +416,31 @@ chk("22 169: a third identity pasting the fix, or sealing it under a follow-up s
     r is not None and r.returncode != 0 and "alpha" in t and "bravo" in t and r2.returncode != 0 and len(seals(p)) == before,
     f"rc={getattr(r,'returncode',None)} {t[:200]!r} followup rc={r2.returncode}")
 
-# 170: the auto title is the first sentence, cut at a word under 60 chars with an ellipsis
-for n, (tag, prompt, sentence) in enumerate([
+# 170, 270: the auto title is the work of its first seal (finding 270 replaces the prompt
+# title of 170), cut at a word under 60 chars with an ellipsis; no prompt text, slug from it.
+LONG = ["first-long-module.txt", "second-long-module.txt", "third-long-module.txt"]
+for n, (tag, prompt, cmd, want) in enumerate([
         ("long", "You are working on a Flask API project in this directory and the work is large. Split it.",
-         "You are working on a Flask API project in this directory and the work is large."),
-        ("short", "Fix the parser. Then add tests for it.", "Fix the parser.")]):
+         "".join(f"printf 'A\\n' >> {f}; " for f in LONG).strip(),
+         "auto: Bash 3 paths: " + ", ".join(sorted(LONG))),
+        ("short", "Fix the parser. Then add tests for it.", "printf 'A\\n' >> a.txt", "auto: Bash a.txt")]):
     p = project(f"f170-{tag}")
     up = {"session_id": "sess-a", "cwd": str(p), "hook_event_name": "UserPromptSubmit",
           "prompt": prompt, "transcript_path": "/tmp/fixture/sess-a.jsonl"}
     fire(p, "UserPromptSubmit", up, None, "sess-a", agent="alpha")
-    bash_call(p, "alpha", "sess-a", "printf 'A\\n' >> a.txt", "toolu_t")
-    title = spec_show(p, (seals(p) or [{}])[0].get("spec_id", "")).get("title", "")
-    if len(sentence) < 60:
-        ok = title.rstrip(".") == sentence.rstrip(".") and "…" not in title
+    bash_call(p, "alpha", "sess-a", cmd, "toolu_t")
+    spec = spec_show(p, (seals(p) or [{}])[0].get("spec_id", ""))
+    title, slug = spec.get("title", ""), spec.get("slug", "")
+    clean = not any(w in (title + slug).lower() for w in ("flask", "parser", "working", "fix"))
+    if len(want) < 60:
+        ok = title == want
     else:
         kept = title.rstrip("…").rstrip()
-        ok = len(title) < 60 and title.endswith("…") and sentence.startswith(kept) and sentence[len(kept):len(kept) + 1] in (" ", ",", ".")
-    chk(f"{23 + n} 170 ({tag}): auto spec title is the prompt's first sentence, under 60 chars, cut at a word with …", ok, repr(title))
+        ok = (len(title) < 60 and title.endswith("…") and want.startswith(kept)
+              and want[len(kept):len(kept) + 1] in (" ", ","))
+    ok = ok and clean and slug.startswith("auto-bash")
+    chk(f"{23 + n} 170, 270 ({tag}): auto spec title is the work `{want[:30]}...`, under 60 chars, cut at a word with …, no prompt text, slug from it",
+        ok, repr((title, slug)))
 
 # --- latency ---------------------------------------------------------------------------
 p = project("latency")

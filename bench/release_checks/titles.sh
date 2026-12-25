@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Claims (0.4.5 note, findings 190 and 208):
-#   "An auto spec's title comes from the first sentence of the first prompt that is not
-#    a message from another agent or a system notice; with no such prompt it is
-#    `auto work by <identity>`."
+# Claims (0.4.5 note, findings 190 and 208; 0.4.7, finding 270 replaces the prompt title):
+#   "An auto spec is titled from its work, the words its first seal uses
+#    (`auto: Edit app.txt`), cut at a word under 60 characters, and its slug from that
+#    title; no prompt, agent message or system notice ever reaches it."
 #   "When a spec is closed with `writ spec done -s`, the finish commit's subject is the
 #    first sentence of that summary."
 #
@@ -55,11 +55,19 @@ def auto_spec(root):
     sid = s.get("spec_id")
     r = writ(root, "spec", "show", sid or "x", "--format", "json")
     try:
-        return sid, json.loads(r.stdout).get("title", "")
+        v = json.loads(r.stdout)
+        return sid, v.get("title", ""), v.get("slug", "")
     except ValueError:
-        return sid, ""
+        return sid, "", ""
 
-# --- 190: agent messages and system notices never title the spec ------------------------
+PROMPT_WORDS = ("parser", "agent-message", "freeze", "SYSTEM", "README", "task-id", "notification")
+
+def from_the_work(title, slug, rel):
+    """Finding 270: the title is the work and the slug follows it."""
+    return (title == f"auto: Edit {rel}" and len(title) < 60
+            and slug.startswith("auto-edit") and not any(w.lower() in (title + slug).lower() for w in PROMPT_WORDS))
+
+# --- 190, 270: neither a prompt nor a notice titles the spec; the work does ---------------
 p = project("titles")
 S1 = "11111111-1111-4111-8111-111111111111"
 prompt(p, S1, "Add the parser module. Then wire the tests.")
@@ -67,18 +75,17 @@ prompt(p, S1, AGENT_MSG)
 for _, t in SYSTEM:
     prompt(p, S1, t)
 edit(p, S1, "a.txt", "parser\n")
-sid, title = auto_spec(p)
-chk("1 a real prompt, then an agent message and three system notices: the title is the real prompt's first sentence",
-    title == "Add the parser module.", f"{sid}: {title!r}")
+sid, title, slug = auto_spec(p)
+chk("1 a real prompt, then an agent message and three system notices: the title is the work `auto: Edit a.txt`, slug from it, no prompt text (190, 270)",
+    from_the_work(title, slug, "a.txt"), f"{sid}: {title!r} {slug!r}")
 
 for i, (what, t) in enumerate([("an agent message", AGENT_MSG)] + SYSTEM, start=2):
     s = f"2222222{i}-2222-4222-8222-222222222222"
     prompt(p, s, t)
     edit(p, s, "b.txt", f"{i}\n")
-    sid, title = auto_spec(p)
-    who = agent_of(newest(p)) or "?"
-    chk(f"{i} a session whose only prompt is {what}: the title is `auto work by {who}`, nothing from the message",
-        title == f"auto work by {who}", f"{sid}: {title!r}")
+    sid, title, slug = auto_spec(p)
+    chk(f"{i} a session whose only prompt is {what}: the title is the work `auto: Edit b.txt`, nothing from the message (190, 270)",
+        from_the_work(title, slug, "b.txt"), f"{sid}: {title!r} {slug!r}")
 
 # --- 208 / 190: the finish subject uses the closing summary -----------------------------
 q = project("subject")
@@ -86,7 +93,7 @@ run(q, ["git", "config", "user.name", "fixture"]); run(q, ["git", "config", "use
 S3 = "33333333-3333-4333-8333-333333333333"
 prompt(q, S3, AGENT_MSG)
 edit(q, S3, "a.txt", "moved\n")
-sid, _ = auto_spec(q)
+sid, _, _ = auto_spec(q)
 d = writ(q, "spec", "done", sid or "x", "-s", "Moved the parser to its own module. Tests follow in the next spec.",
          "--agent", agent_of(newest(q)) or "x", agent=agent_of(newest(q)) or "x")
 f = writ(q, "finish", "-y")

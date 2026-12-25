@@ -196,12 +196,6 @@ EXPECTED_IGNORED = {
     "f136_info_note_on_a_committed_spec_survives_the_bound_in_both_tiers",  # 136 info variant (Haris)
     "repo::tests::f222_concurrent_seals_and_updates_lose_no_sealed_by",  # 222: fix built and held out of 0.4.6 (7% over the 50x5 line); remove when 222 proper lands
     # Sprint 8 (0.4.5), assertions before the code (Bri, harness-0-4-5); remove each as it lands.
-    # Sprint 11 (0.4.7) item 20, finding 270 (auto_spec_title_270.rs, Bri, assert-270); remove when item 20 lands.
-    "f270_auto_spec_title_is_the_work_not_the_prompt",  # 270
-    "f270_spec_done_summary_carries_no_prompt_text",  # 270
-    "f270_commit_subject_and_receipt_carry_no_prompt_text",  # 270
-    "f270_logs_and_status_carry_no_prompt_text",  # 270
-    "f270_spec_add_accepts_s_as_the_summary",  # 270
 }
 # Gate checks waiting on an implementation: reported, not failed, and a
 # problem once they pass (remove the entry then), like EXPECTED_IGNORED.

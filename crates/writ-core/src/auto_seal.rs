@@ -586,7 +586,12 @@ fn seal_for(
     let Some(first) = all.first().cloned().or(due_first) else {
         return Ok(None);
     };
-    let spec = spec_for(&repo, who, input, &first)?;
+    let work = if all.is_empty() {
+        work_summary(tool, std::slice::from_ref(&first))
+    } else {
+        work_summary(tool, &all)
+    };
+    let spec = spec_for(&repo, who, input, &first, &work)?;
     // Ruling 149 (2): seal what this identity left pending first (a lock
     // timeout, a refusal whose content has since changed, a Bash edit of a
     // touched file), then the new paths.
@@ -631,6 +636,20 @@ fn seal_for(
         (None, m) => m,
         (Some(t), Some(m)) => Some(format!("{t}\n{m}")),
     })
+}
+
+/// The hook's seal summary for `tool` sealing `paths`: `auto: Edit a.txt`,
+/// or `auto: Bash 2 paths: a.txt, b.txt`. Finding 270: an auto spec is
+/// titled from the same words, the work and never the prompt.
+fn work_summary(tool: &str, paths: &[String]) -> String {
+    match paths {
+        [one] => format!("{AUTO_PREFIX} {tool} {one}"),
+        many => format!(
+            "{AUTO_PREFIX} {tool} {} paths: {}",
+            many.len(),
+            many.join(", ")
+        ),
+    }
 }
 
 /// Finding 263: `paths` without the ones this repository never seals, each
@@ -1003,14 +1022,7 @@ fn seal_paths_auto(
         touched.save();
         return Ok(out);
     }
-    let summary = match ok.as_slice() {
-        [one] => format!("{AUTO_PREFIX} {tool} {one}"),
-        many => format!(
-            "{AUTO_PREFIX} {tool} {} paths: {}",
-            many.len(),
-            many.join(", ")
-        ),
-    };
+    let summary = work_summary(tool, &ok);
     let seal = |repo: &Repository| {
         repo.seal_paths(
             agent_identity(&who.id),
@@ -2123,7 +2135,7 @@ pub fn spec_for_hand_auto(repo: &Repository, agent: &str) -> WritResult<Option<S
             parent: None,
             session,
         };
-        return create_auto_spec(repo, &who, &HookInput::default()).map(Some);
+        return create_auto_spec(repo, &who, &HookInput::default(), None).map(Some);
     };
     let id = format!("{}-followup", prev.id);
     if let Ok(existing) = repo.load_spec(&id) {
@@ -2172,11 +2184,14 @@ fn is_open(s: &Spec) -> bool {
 /// else the most recently active; with none, its one unclaimed
 /// spec it created (claimed now, as a first hand seal would, finding 87);
 /// else a new auto spec, created and claimed.
+/// The spec a hook seal of `rel` goes to; `work` (the seal's summary) is
+/// the title of an auto spec opened for it (finding 270).
 fn spec_for(
     repo: &Repository,
     who: &HookIdentity,
     input: &HookInput,
     rel: &str,
+    work: &str,
 ) -> WritResult<String> {
     let specs = repo.list_specs()?;
     let mut held: Vec<&Spec> = specs
@@ -2219,13 +2234,18 @@ fn spec_for(
         repo.spec_claim(&created[0].id, &who.id)?;
         return Ok(created[0].id.clone());
     }
-    create_auto_spec(repo, who, input)
+    create_auto_spec(repo, who, input, Some(work))
 }
 
+/// Finding 270: an auto spec is titled from the work, `work` (the first
+/// seal's `auto: <tool> <path>` summary, cut at a word to [`TITLE_MAX`]),
+/// never from the user's prompt or chat; with no work to name (a follow up
+/// opened before any seal), "auto work by <identity>".
 fn create_auto_spec(
     repo: &Repository,
     who: &HookIdentity,
     input: &HookInput,
+    work: Option<&str>,
 ) -> WritResult<String> {
     let session = who.session.clone().unwrap_or_else(|| who.id.clone());
     let mut base = format!("{AUTO_SPEC_PREFIX}{}", key8(&session));
@@ -2233,11 +2253,9 @@ fn create_auto_spec(
         base.push('-');
         base.push_str(&sfx);
     }
-    let title = match who.parent {
-        Some(_) => format!("auto work by {}", who.id),
-        None => stashed_prompt(repo.writ_dir(), &session)
-            .unwrap_or_else(|| format!("auto work by {}", who.id)),
-    };
+    let title = work
+        .map(prompt_title)
+        .unwrap_or_else(|| format!("auto work by {}", who.id));
     let description = match &who.parent {
         Some(p) => format!(
             "Opened by writ's auto seal for subagent {} of {p} (Claude Code agent_type {}, agent_id {}).",
@@ -2290,31 +2308,21 @@ fn prompt_path(writ_dir: &Path, session: &str) -> PathBuf {
         .join(format!("{}.txt", key8(session)))
 }
 
-/// Keep the first non-empty line of the session's latest real prompt (not
-/// a notice or an agent message, findings 133 and 190), as a title. Prints
-/// nothing: UserPromptSubmit stdout is injected into the agent's context.
+/// A new prompt: this identity's earlier calls are over. Finding 270: the
+/// prompt is never kept (an auto spec is titled from the work), and a
+/// prompt an earlier writ stashed under `.writ` is removed. Prints nothing:
+/// UserPromptSubmit stdout is injected into the agent's context.
 fn stash_prompt(writ_dir: &Path, input: &HookInput, log: &HookLog) -> WritResult<()> {
-    // A new prompt: this identity's earlier calls are over.
     let who = identity_for(writ_dir, input);
     close_late(writ_dir, input, &who, LATE_PROMPT, None, log)?;
-    let (Some(session), Some(prompt)) = (input.session_id.as_deref(), input.prompt.as_deref())
-    else {
-        return Ok(());
-    };
-    if is_notice(prompt) {
-        log.write(json!({"event": "UserPromptSubmit", "outcome": "not_a_prompt"}));
-        return Ok(());
+    if let Some(session) = input.session_id.as_deref() {
+        let _ = fs::remove_file(prompt_path(writ_dir, session));
     }
-    let Some(first) = prompt.lines().map(str::trim).find(|l| !l.is_empty()) else {
-        return Ok(());
+    let outcome = match input.prompt.as_deref() {
+        Some(p) if is_notice(p) => "not_a_prompt",
+        _ => "noted",
     };
-    let title = prompt_title(first);
-    let path = prompt_path(writ_dir, session);
-    if let Some(d) = path.parent() {
-        fs::create_dir_all(d)?;
-    }
-    crate::fsutil::atomic_write(&path, title.as_bytes())?;
-    log.write(json!({"event": "UserPromptSubmit", "outcome": "stashed"}));
+    log.write(json!({"event": "UserPromptSubmit", "outcome": outcome}));
     Ok(())
 }
 
@@ -2363,13 +2371,6 @@ pub fn prompt_title(line: &str) -> String {
     }
     let out = out.trim_end_matches([',', ';', ':', '-']).to_string();
     format!("{out}…")
-}
-
-fn stashed_prompt(writ_dir: &Path, session: &str) -> Option<String> {
-    fs::read_to_string(prompt_path(writ_dir, session))
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
 }
 
 // ---------------------------------------------------------------------------
@@ -2552,7 +2553,7 @@ fn sweep(writ_dir: &Path, input: &HookInput, log: &HookLog) -> WritResult<()> {
         }
         Err(e) => return Err(e),
     };
-    let spec = spec_for(&repo, &who, input, &due[0])?;
+    let spec = spec_for(&repo, &who, input, &due[0], &work_summary("Stop", &due))?;
     seal_paths_auto(&repo, &who, &spec, "Stop", &due, None, &mut touched, log)?;
     Ok(())
 }
@@ -2613,7 +2614,13 @@ fn session_end(writ_dir: &Path, input: &HookInput, raw: &str, log: &HookLog) -> 
         if due.is_empty() {
             continue;
         }
-        match spec_for(&repo, &who, input, &due[0]) {
+        match spec_for(
+            &repo,
+            &who,
+            input,
+            &due[0],
+            &work_summary("SessionEnd", &due),
+        ) {
             Ok(spec) => {
                 seal_paths_auto(
                     &repo,

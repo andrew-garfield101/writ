@@ -18,8 +18,8 @@
 //!   the session's identity and that identity's claimed spec; summary starts
 //!   "auto: <Tool> <path>".
 //! - No claimed spec: the first auto seal creates and claims `auto-<key>`,
-//!   titled from the session's last UserPromptSubmit first line if stashed,
-//!   else "auto work by <agent>"; later edits reuse it.
+//!   titled from the work of its first seal ("auto: <Tool> <path>", finding
+//!   270; never the prompt); later edits reuse it.
 //! - Every hook exits 0 (a hook never fails the tool). A writ error goes to
 //!   `.writ/hooks.log`. On success the hook prints nothing to stdout (zero
 //!   agent-facing surface); UserPromptSubmit prints nothing (its stdout would
@@ -812,7 +812,8 @@ fn as_session_without_spec_gets_one_auto_spec_on_first_edit() {
     let id = autos[0]["id"].as_str().unwrap().to_string();
     let spec = p.spec_json(&id);
     assert_eq!(spec["claimed_by"], ALPHA);
-    assert_eq!(spec["title"], format!("auto work by {ALPHA}"));
+    // Finding 270: titled from the work of its first seal.
+    assert_eq!(spec["title"], "auto: Edit a.txt");
     assert_eq!(p.newest_seal()["spec_id"], id.as_str());
     // Second edit reuses it.
     p.write("a.txt", &numbered(20, &[(2, "A")]));
@@ -875,7 +876,12 @@ fn as_auto_spec_title_from_stashed_prompt_and_prompt_hook_is_silent() {
     all_exit_zero(&p.edit(Some(ALPHA), "sess-a", "Edit", "a.txt"), "edit");
     let autos = p.auto_specs();
     assert_eq!(autos.len(), 1);
-    assert_eq!(autos[0]["title"], "Fix the parser off-by-one");
+    // Finding 270 (ruling, item 20): the title is the work, never the prompt.
+    assert_eq!(autos[0]["title"], "auto: Edit a.txt");
+    assert!(
+        !p.read(".writ/hooks.log").contains("parser"),
+        "270: the prompt never reaches hooks.log"
+    );
 }
 
 #[test]
@@ -2441,17 +2447,15 @@ fn f169_a_third_identity_running_the_fix_is_refused_naming_the_candidates() {
 
 #[test]
 fn f170_auto_title_is_the_first_sentence_cut_at_a_word_under_60_with_ellipsis() {
-    for (tag, prompt, sentence) in [
+    // Finding 270 supersedes the prompt title of 170: whatever the prompt,
+    // the title is the work ("auto: Bash c.txt"), under 60 characters, and
+    // the commit subject follows it without the prompt.
+    for (tag, prompt) in [
         (
             "long",
             "You are working on a Flask API project in this directory and the work is large. Split it.",
-            "You are working on a Flask API project in this directory and the work is large.",
         ),
-        (
-            "short",
-            "Fix the parser. Then add tests for it.",
-            "Fix the parser.",
-        ),
+        ("short", "Fix the parser. Then add tests for it."),
     ] {
         let p = Project::new(&format!("f170-{tag}"));
         all_exit_zero(
@@ -2462,26 +2466,13 @@ fn f170_auto_title_is_the_first_sentence_cut_at_a_word_under_60_with_ellipsis() 
         let spec = p.newest_seal()["spec_id"].as_str().unwrap().to_string();
         let title = p.spec_json(&spec)["title"].as_str().unwrap().to_string();
         assert!(title.chars().count() < 60, "{tag}: {} chars: {title:?}", title.chars().count());
-        if sentence.chars().count() < 60 {
-            let bare = sentence.trim_end_matches('.');
-            assert!(title.trim_end_matches('.') == bare, "{tag}: want the sentence, got {title:?}");
-            assert!(!title.contains('…'), "{tag}: {title:?}");
-        } else {
-            assert!(title.ends_with('…'), "{tag}: a cut title ends with …: {title:?}");
-            let kept = title.trim_end_matches('…').trim_end();
-            assert!(sentence.starts_with(kept), "{tag}: not a prefix of the sentence: {title:?}");
-            let next = sentence[kept.len()..].chars().next();
-            assert!(
-                matches!(next, Some(' ') | Some(',') | Some('.')),
-                "{tag}: cut mid-word: {title:?} (next char {next:?})"
-            );
-        }
-        // The commit subject follows the title.
+        assert_eq!(title, "auto: Bash c.txt", "{tag}: the title is the work");
         p.ok(ALPHA, &["spec", "done", &spec, "--agent", ALPHA, "--no-seal"]);
         p.ok("human", &["finish", "-y"]);
         let subject = p.git_ok(&["log", "-1", "--format=%s"]);
-        assert!(subject.contains(title.trim_end_matches('…').trim_end()), "{tag}: subject {subject:?} vs {title:?}");
-        assert!(!subject.contains(&prompt[..60.min(prompt.len())]) || prompt.len() < 60, "{tag}: subject is the raw prompt: {subject:?}");
+        assert!(subject.contains("Bash c.txt"), "{tag}: subject {subject:?}");
+        let first_word = prompt.split_whitespace().next().unwrap();
+        assert!(!subject.contains(&prompt[..20]) && !subject.contains(first_word), "{tag}: prompt text in the subject: {subject:?}");
     }
 }
 
@@ -4512,12 +4503,12 @@ fn f206_restore_own_writes_are_not_asked_about() {
 
 #[test]
 fn f190_auto_spec_title_skips_agent_messages_and_system_notices() {
+    // Finding 270 supersedes the prompt title: neither a real prompt nor a
+    // notice ever becomes the title; it is the work in every order.
     let notices = [
         "<agent-message from=\"a2c00981dad0ab644\">\nAmis on signed-0-4-5: two questions before your assertions land.\n</agent-message>",
         "[SYSTEM NOTIFICATION - NOT USER INPUT]\nThis is an automated background-task event, NOT a message from the user.",
     ];
-    // (a) A real prompt, then notices: the title stays the real prompt's.
-    let p = Project::new("f190-after");
     let prompt = |p: &Project, text: &str| {
         let r = p.event(
             Some(ALPHA),
@@ -4528,43 +4519,23 @@ fn f190_auto_spec_title_skips_agent_messages_and_system_notices() {
         all_exit_zero(&r, "prompt");
         nothing_to_agent(&r, "UserPromptSubmit");
     };
-    prompt(&p, "Fix the parser. Then add tests.");
-    for n in notices {
-        prompt(&p, n);
+    for (tag, real_first) in [("after", true), ("before", false), ("only", false)] {
+        let p = Project::new(&format!("f190-{tag}"));
+        if real_first {
+            prompt(&p, "Fix the parser. Then add tests.");
+        }
+        for n in notices {
+            prompt(&p, n);
+        }
+        if tag == "before" {
+            prompt(&p, "Add the login page. It needs a form.");
+        }
+        p.write("a.txt", &numbered(20, &[(1, "A")]));
+        all_exit_zero(&p.edit(Some(ALPHA), "sess-a", "Edit", "a.txt"), "edit");
+        let spec = p.newest_seal()["spec_id"].as_str().unwrap().to_string();
+        let title = p.spec_json(&spec)["title"].as_str().unwrap().to_string();
+        assert_eq!(title, "auto: Edit a.txt", "{tag}: {title:?}");
     }
-    p.write("a.txt", &numbered(20, &[(1, "A")]));
-    all_exit_zero(&p.edit(Some(ALPHA), "sess-a", "Edit", "a.txt"), "edit");
-    let spec = p.newest_seal()["spec_id"].as_str().unwrap().to_string();
-    let title = p.spec_json(&spec)["title"].as_str().unwrap().to_string();
-    assert_eq!(title.trim_end_matches('.'), "Fix the parser", "{title:?}");
-    // (b) Notices first, then the real prompt: the real one is the title.
-    let q = Project::new("f190-before");
-    for n in notices {
-        prompt(&q, n);
-    }
-    prompt(&q, "Add the login page. It needs a form.");
-    q.write("a.txt", &numbered(20, &[(1, "A")]));
-    all_exit_zero(&q.edit(Some(ALPHA), "sess-a", "Edit", "a.txt"), "edit");
-    let spec = q.newest_seal()["spec_id"].as_str().unwrap().to_string();
-    let title = q.spec_json(&spec)["title"].as_str().unwrap().to_string();
-    assert_eq!(
-        title.trim_end_matches('.'),
-        "Add the login page",
-        "{title:?}"
-    );
-    // (c) Only notices: the fallback, never a notice.
-    let r = Project::new("f190-only");
-    for n in notices {
-        prompt(&r, n);
-    }
-    r.write("a.txt", &numbered(20, &[(1, "A")]));
-    all_exit_zero(&r.edit(Some(ALPHA), "sess-a", "Edit", "a.txt"), "edit");
-    let spec = r.newest_seal()["spec_id"].as_str().unwrap().to_string();
-    let title = r.spec_json(&spec)["title"].as_str().unwrap().to_string();
-    assert!(
-        !title.contains("agent-message") && !title.contains("SYSTEM NOTIFICATION"),
-        "a notice became the title: {title:?}"
-    );
 }
 
 #[test]
@@ -4609,7 +4580,8 @@ fn f190_finish_subject_uses_the_closing_summary_when_spec_done_had_one() {
         !subject.contains("Fix the parser"),
         "subject is still the prompt title: {subject:?}"
     );
-    // Without a closing summary the subject follows the title (f170, live).
+    // Without a closing summary the subject follows the title, which is the
+    // work since finding 270, never the prompt.
     let q = Project::new("f190-subject-none");
     all_exit_zero(
         &q.event(
@@ -4629,7 +4601,10 @@ fn f190_finish_subject_uses_the_closing_summary_when_spec_done_had_one() {
     );
     q.ok("human", &["finish", "-y"]);
     let subject = q.git_ok(&["log", "-1", "--format=%s"]);
-    assert!(subject.contains("Fix the parser"), "{subject:?}");
+    assert!(
+        subject.contains("Edit a.txt") && !subject.contains("Fix the parser"),
+        "{subject:?}"
+    );
 }
 
 /// Finding 217 (Aubs, run B's receipt): an agent the hook is sealing to its

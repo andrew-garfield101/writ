@@ -953,6 +953,17 @@ enum SpecCommands {
         #[arg(value_name = "SUMMARY")]
         summary: Option<String>,
 
+        /// Finding 270: the task summary as a flag, the same `-s` that
+        /// `writ seal` and `writ spec done` take. Same meaning as the
+        /// positional summary (the title); give one or the other.
+        #[arg(
+            short = 's',
+            long = "summary",
+            value_name = "SUMMARY",
+            conflicts_with = "summary"
+        )]
+        summary_flag: Option<String>,
+
         /// Explicit spec identifier (overrides auto-generation).
         #[arg(long)]
         id: Option<String>,
@@ -1799,6 +1810,7 @@ fn main() {
         Commands::Spec { action } => match action {
             SpecCommands::Add {
                 summary,
+                summary_flag,
                 id,
                 title,
                 description,
@@ -1810,7 +1822,7 @@ fn main() {
                 scope,
             } => cmd_spec_add(
                 &cwd,
-                summary.as_deref(),
+                summary.or(summary_flag).as_deref(),
                 id.as_deref(),
                 title.as_deref(),
                 &description,
@@ -2219,6 +2231,10 @@ fn subject_phrase(spec: &writ_core::spec::Spec) -> String {
         .map(writ_core::auto_seal::prompt_title)
         .map(|p| subject_cut(&p))
         .unwrap_or_else(|| subject_cut(&spec.title))
+        // Finding 270: an auto spec's title is its work (`auto: Edit
+        // app.py`); the subject is "writ: Edit app.py", not "writ: auto: ...".
+        .trim_start_matches("auto: ")
+        .to_string()
 }
 
 /// Finding 238: a phrase cut to a word boundary (an auto spec title from a

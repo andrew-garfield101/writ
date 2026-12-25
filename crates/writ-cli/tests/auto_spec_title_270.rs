@@ -279,7 +279,6 @@ fn has_chat(s: &str) -> bool {
 // ── The auto spec title ────────────────────────────────────────────────
 
 #[test]
-#[ignore = "finding 270: the auto spec is titled from the user's chat prompt (0.4.7 item 20, Amis)"]
 fn f270_auto_spec_title_is_the_work_not_the_prompt() {
     let (p, _) = chat_then_edit("title");
     let spec = p.auto_spec();
@@ -301,7 +300,6 @@ fn f270_auto_spec_title_is_the_work_not_the_prompt() {
 // ── spec done ──────────────────────────────────────────────────────────
 
 #[test]
-#[ignore = "finding 270: spec done prints the chat prompt as the spec's summary (0.4.7 item 20, Amis)"]
 fn f270_spec_done_summary_carries_no_prompt_text() {
     let (p, id) = chat_then_edit("done");
     let out = p.ok(&["spec", "done", &id]);
@@ -315,7 +313,6 @@ fn f270_spec_done_summary_carries_no_prompt_text() {
 // ── finish: the receipt and the commit ─────────────────────────────────
 
 #[test]
-#[ignore = "finding 270: finish commits the chat prompt as the subject and receipt (0.4.7 item 20, Amis)"]
 fn f270_commit_subject_and_receipt_carry_no_prompt_text() {
     let (p, id) = chat_then_edit("finish");
     p.ok(&["spec", "done", &id]);
@@ -354,7 +351,6 @@ fn f270_commit_subject_and_receipt_carry_no_prompt_text() {
 // ── logs ───────────────────────────────────────────────────────────────
 
 #[test]
-#[ignore = "finding 270: writ log, status and spec status show the chat prompt (0.4.7 item 20, Amis)"]
 fn f270_logs_and_status_carry_no_prompt_text() {
     let (p, id) = chat_then_edit("logs");
     let mut bad = vec![];
@@ -385,7 +381,6 @@ fn f270_logs_and_status_carry_no_prompt_text() {
 // ── spec add -s ────────────────────────────────────────────────────────
 
 #[test]
-#[ignore = "finding 270: spec add rejects -s (0.4.7 item 20, Amis)"]
 fn f270_spec_add_accepts_s_as_the_summary() {
     let p = Project::new("add-s");
     p.ok(&["spec", "add", "--id", "x270", "-s", "t"]);

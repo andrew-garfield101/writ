@@ -563,8 +563,18 @@ fn rc_auto_spec_without_spec_done_reads_no_summary_n_auto_seals_over_span() {
         l.contains("no summary from the agent; 3 auto seals over "),
         "auto spec line: {l}"
     );
+    // Finding 270: the auto spec's title is its work ("auto: Edit
+    // shared.txt"); the agent's words slot still says it gave none and no
+    // seal summary stands in for them.
+    let (head, words) = l
+        .split_once("no summary from the agent")
+        .unwrap_or_else(|| panic!("auto spec line: {l}"));
     assert!(
-        !l.contains("auto: Edit"),
+        head.contains("auto: Edit shared.txt"),
+        "title is the work: {l}"
+    );
+    assert!(
+        !words.contains("auto: Edit"),
         "seal summaries presented as words: {l}"
     );
 }

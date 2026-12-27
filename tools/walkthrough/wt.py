@@ -305,9 +305,29 @@ def cmd_shell(out: Path) -> int:
     rc_file.write_text(SHELL_RC % {"out": shlex.quote(str(out)), "py": shlex.quote(sys.executable),
                                    "wt": shlex.quote(str(Path(__file__).resolve()))})
     cwd = (out / "cwd").read_text().strip() if (out / "cwd").exists() else os.getcwd()
-    argv = ["script", "-q", "-a", str(out / "typescript.txt"),
-            "bash", "--rcfile", str(rc_file), "-i"]
+    argv = script_argv(out / "typescript.txt", rc_file)
     return subprocess.call(argv, cwd=cwd, env=scrubbed_env({"WT_OUT": str(out)}))
+
+
+def script_is_util_linux() -> bool:
+    """True when script(1) is util-linux's (Linux), whose `--version` names it.
+    BSD script (macOS) has no `--version` and prints a usage error instead."""
+    try:
+        p = subprocess.run(["script", "--version"], capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return "util-linux" in (p.stdout + p.stderr)
+
+
+def script_argv(typescript: Path, rc_file: Path) -> list:
+    """script(1) argv for the recorded shell (finding 295): util-linux takes the
+    command as one `-c` string and rejects trailing arguments; BSD takes the
+    command as trailing arguments."""
+    inner = ["bash", "--rcfile", str(rc_file), "-i"]
+    if script_is_util_linux():
+        return ["script", "-q", "-a", str(typescript), "-c", shlex.join(inner)]
+    return ["script", "-q", "-a", str(typescript), *inner]
 
 
 def cmd_log(out: Path, start: str, rc: str, cwd: str, command: str) -> None:

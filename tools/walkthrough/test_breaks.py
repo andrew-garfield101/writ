@@ -109,7 +109,8 @@ def test_refusal_break_hook_refuses_and_doctor_reports_the_file(prepared):
     assert (p.returncode, p.stdout, p.stderr) == (0, "", "")
     entry = json.loads((out / "breaks.json").read_text())["breaks"][0]
     st = entry["state"]
-    assert entry["break"] == "refusal" and entry["expected_check"] == "left_out"
+    # 0.4.7 item 1: doctor has a seal_refused check, so a refusal is expected there.
+    assert entry["break"] == "refusal" and entry["expected_check"] == "seal_refused"
     assert st["file"] == "app.py" and st["sealed_by"] == info["agent"]
     assert st["writer_identity"] and st["writer_identity"] != info["agent"]
     assert st["new_seals_touching_file"] == []
@@ -119,11 +120,9 @@ def test_refusal_break_hook_refuses_and_doctor_reports_the_file(prepared):
     assert '"seal_refused"' in events and st["writer_identity"] in events
     res = breaks.verify(out, BREW)
     assert [r["ok"] for r in res] == [True], res
-    # 0.4.6 has no seal_refused check: held to the 0.4.7 rule, it fails, and
-    # says which check it wanted.
+    # Held to the 0.4.7 rule explicitly, it passes too: the writ under test is 0.4.7 or later.
     forced = breaks.verify(out, BREW, refusal_mode="seal_refused")
-    assert [r["ok"] for r in forced] == [False]
-    assert "no seal_refused finding naming its state" in forced[0]["line"], forced
+    assert [r["ok"] for r in forced] == [True], forced
 
 
 @needs_brew
@@ -136,7 +135,8 @@ def test_killed_hook_break_doctor_reports_hook_killed_with_its_fix(prepared):
     findings = breaks.doctor(repo, BREW)["findings"]
     k = [f for f in findings if f["check"] == "hook_killed"]
     assert len(k) == 1
-    assert k[0]["fix_command"] == f"writ seal --paths models.py --auto --agent {info['agent']}"
+    # 0.4.7 item 2: the fix line carries no --agent, so a person can run it.
+    assert k[0]["fix_command"] == "writ seal --paths models.py --auto"
     assert [r["ok"] for r in breaks.verify(out, BREW)] == [True]
 
 

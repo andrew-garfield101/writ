@@ -406,3 +406,18 @@ jobs:
         run: |
           source ${{ github.workspace }}/.venv/bin/activate
           pytest tests/ ${{ github.workspace }}/bench/test_verify_check.py ${{ github.workspace }}/bench/test_transcript_metrics.py -v
+
+      # Walkthrough kit (sprint 12): tools/walkthrough's own suite (wt.py
+      # recorder and scorer, breaks.py, persona.py) never ran in CI, so two of
+      # its expectations drifted through 0.4.7 unnoticed. The build-under-test
+      # tests run writ (init, seal, doctor) from target/release/writ, built two
+      # steps up; the needs_brew tests skip here (no /opt/homebrew/bin/writ on
+      # the runner) and -rs prints why. Linux, one Python: the kit is plain
+      # Python and bash, so one leg covers it.
+      - name: Walkthrough kit tests
+        if: matrix.os == 'ubuntu-24.04' && matrix.python-version == '3.12'
+        shell: bash
+        run: |
+          source "$GITHUB_WORKSPACE/.venv/bin/activate"
+          unset WRIT_AGENT_ID WRIT_BIN
+          WT_WRIT_UNDER_TEST="$GITHUB_WORKSPACE/target/release/writ" python -m pytest tools/walkthrough -q -rs

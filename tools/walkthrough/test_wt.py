@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -160,6 +161,46 @@ def test_shell_rc_logs_each_command(out):
                    text=True, capture_output=True, env=env, cwd=out, timeout=30)
     recs = [json.loads(l) for l in (out / "transcript.jsonl").read_text().splitlines()]
     assert [(r["cmd"], r["rc"]) for r in recs] == [("echo one", 0), ("false", 1)]
+
+
+def _fake_script_version(monkeypatch, stdout="", stderr="", raises=None):
+    """Replace only the `script --version` probe; record what was asked."""
+    calls = []
+
+    def fake_run(argv, *a, **k):
+        calls.append(list(argv))
+        if raises is not None:
+            raise raises
+        return subprocess.CompletedProcess(argv, 0 if stdout else 1, stdout, stderr)
+
+    monkeypatch.setattr(wt.subprocess, "run", fake_run)
+    return calls
+
+
+def test_shell_argv_uses_script_c_under_util_linux(monkeypatch, tmp_path):
+    """Finding 295: util-linux script rejects trailing command arguments
+    ("unrecognized option '--rcfile'"); the command goes in one -c string."""
+    calls = _fake_script_version(monkeypatch, stdout="script from util-linux 2.39.3\n")
+    rc = tmp_path / "my dir" / "shell.rc"
+    argv = wt.script_argv(tmp_path / "typescript.txt", rc)
+    assert calls == [["script", "--version"]]
+    assert argv[:5] == ["script", "-q", "-a", str(tmp_path / "typescript.txt"), "-c"]
+    assert len(argv) == 6
+    assert shlex.split(argv[5]) == ["bash", "--rcfile", str(rc), "-i"]
+
+
+def test_shell_argv_keeps_the_bsd_form_on_macos(monkeypatch, tmp_path):
+    """BSD script has no --version (usage error on stderr): trailing arguments."""
+    _fake_script_version(monkeypatch, stderr="script: illegal option -- -\nusage: script [-adeFkpqr] [-t time] [file [command ...]]\n")
+    rc = tmp_path / "shell.rc"
+    assert wt.script_argv(tmp_path / "t.txt", rc) == [
+        "script", "-q", "-a", str(tmp_path / "t.txt"), "bash", "--rcfile", str(rc), "-i"]
+
+
+def test_shell_argv_keeps_the_bsd_form_when_script_cannot_be_asked(monkeypatch, tmp_path):
+    _fake_script_version(monkeypatch, raises=FileNotFoundError("script"))
+    rc = tmp_path / "shell.rc"
+    assert wt.script_argv(tmp_path / "t.txt", rc)[4:] == ["bash", "--rcfile", str(rc), "-i"]
 
 
 def test_import_agent_keeps_calls_outside_the_terminal(out, tmp_path):

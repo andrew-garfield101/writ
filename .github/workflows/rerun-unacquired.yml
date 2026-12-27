@@ -1,4 +1,4 @@
-# Reruns a finished CI run whose only non-success jobs are ones GitHub never gave a runner; a job that ran any step never qualifies.
+# Reruns a finished CI or Release run whose only non-success jobs are ones GitHub never gave a runner; a job that ran any step never qualifies.
 #
 # Why (2026-12-23): runs 51468373385 and 51475116392 lost every macos-15 job to
 # GitHub's queue: cancelled after 900 s with runner_id 0, no steps, and the
@@ -16,6 +16,15 @@
 # cancelled. At most 2 automatic reruns per run: attempt 3 is the last. Each
 # rerun is a new, visible attempt, and this workflow's log names the jobs.
 #
+# Release (sprint 12, 2026-12-27): the 0.4.7 dry run 51703471757 lost both
+# macOS CLI jobs on attempts 1 to 5, each rerun by hand. A Release rerun
+# publishes nothing by itself: Publish to PyPI runs only on a tag push
+# (`if: github.event_name == 'push'`) and waits for the `pypi` environment's
+# required reviewer on every attempt; a rejected or expired approval has no
+# "not acquired" annotation, so it never qualifies. Jobs skipped because a
+# build was never acquired (wheels, Publish, GitHub Release) are `skipped`,
+# not counted, and run again after the rerun's builds pass.
+#
 # Runs from the default branch's copy of this file (workflow_run). Default
 # token only, no secrets: actions: write for rerun-failed-jobs, checks: read for
 # annotations. ubuntu-24.04 ships gh and jq.
@@ -23,7 +32,7 @@ name: Rerun unacquired jobs
 
 on:
   workflow_run:
-    workflows: [CI]
+    workflows: [CI, Release]
     types: [completed]
 
 permissions:

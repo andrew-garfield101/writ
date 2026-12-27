@@ -1,0 +1,176 @@
+#!/usr/bin/env bash
+# Claim (0.4.8, sprint 12 worktree convergence; findings 263, 266, 267, 268;
+# proposed note wording, not yet written):
+#   "An agent in a git worktree seals into the project's one store without a
+#    second init. `writ finish` in the main checkout commits what it sealed,
+#    and survival proves the lines arrived, even after the worktree is gone."
+#
+# Two worktrees of one project, in the two layouts the harnesses use:
+#   sib: ../wt-sib on branch wt-sib (git worktree add; Codex, Cursor and
+#        Antigravity keep theirs outside the repo, in the home directory)
+#   cc:  .claude/worktrees/cc on branch worktree-cc (Claude Code's default)
+# sib seals by hand (`writ seal --paths`), cc through the PostToolUse hook from
+# the worktree's own .claude/settings.json, cwd = the worktree (Claude Code CLI).
+# Each claims its own spec and closes it inside its worktree. cc's worktree is
+# then removed (Claude Code and Cursor delete worktrees) BEFORE finish. The main
+# checkout finishes, and every line either worktree sealed must be in HEAD.
+#
+# Design assumptions this check fixes (confirmed by CC 2026-12-23; change the
+# check with the design, never loosen it silently):
+#   A1 a worktree is recognised from git's common dir; no `.writ/` is created in it
+#   A2 seals record paths relative to the worktree root (a.txt, never
+#      .claude/worktrees/cc/a.txt) and name the worktree they came from
+#   A3 the main checkout's writ ignores .claude/worktrees/** (not its files)
+#   A4 `writ finish` in the main checkout commits done specs sealed in any
+#      worktree of the same repository, from the store, so a removed worktree
+#      loses nothing
+#
+# FAILS ON 0.4.7 (4/11) AND ON 0.4.6 (3/11). 0.4.7: checks 1, 3, 4, 5, 7, 8, 9
+# fail; 6 passes there since item 19 (263, 266: the main checkout no longer
+# lists a nested worktree's files). 0.4.6: also 6 fails. Check 2 passes on both
+# only because no command works in a worktree at all; 2, 10 and 11 are guards
+# for every version. Passes once sprint 12 items 1 (one discovery
+# rule through git's common dir) and the worktree finish land. Not in CI yet.
+# Evidence and the 0.4.6 control: TEAM_WRIT_DOCS evidence/0.4.8-worktrees/.
+#
+# Usage: worktree_survival.sh [WRIT_BIN] [SCRATCH_DIR]
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+. "$HERE/_lib.sh"
+ROOT="$(cd "$HERE/../.." && pwd)"
+WRIT="$(rc_bin "${1:-$ROOT/target/release/writ}")"
+unset WRIT_AGENT_ID CLAUDECODE CLAUDE_CODE_SESSION_ID WRIT_FORMAT WRIT_BIN WRIT_DIR
+rc_setup .worktree_survival worktree-survival "${2:-}"
+echo "binary: $WRIT ($("$WRIT" --version))"
+
+WRIT="$WRIT" D="$D" python3 -I - <<'PY'
+import json, os, subprocess, sys
+from pathlib import Path
+
+WRIT, D = os.environ["WRIT"], Path(os.environ["D"])
+HOME = D / "home"; HOME.mkdir()
+fails = ran = 0
+DECLARED = 11
+S = "33333333-3333-4333-8333-333333333333"
+
+def chk(name, ok, detail=""):
+    global fails, ran
+    ran += 1
+    print(("PASS " if ok else "FAIL ") + name + ("" if ok else f"  [{str(detail)[:300]}]"))
+    fails += 0 if ok else 1
+
+def env(agent=None, claude=False):
+    e = {"HOME": str(HOME), "PATH": f"{Path(WRIT).parent}:/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1",
+         "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@localhost",
+         "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@localhost"}
+    if agent: e["WRIT_AGENT_ID"] = agent
+    if claude: e.update(CLAUDECODE="1", CLAUDE_CODE_SESSION_ID=S)
+    return e
+
+def sh(cwd, *args, agent=None, claude=False, stdin=None, shell=False):
+    p = subprocess.run(args[0] if shell else list(args), cwd=cwd, env=env(agent, claude),
+                       input=stdin, capture_output=True, text=True, shell=shell)
+    return p.returncode, p.stdout + p.stderr
+
+def w(cwd, *args, agent=None):
+    return sh(cwd, WRIT, *args, agent=agent)
+
+def seals(cwd):
+    rc, out = w(cwd, "log", "--all", "--format", "json")
+    try:
+        data = json.loads(out)
+    except ValueError:
+        return []
+    items = data if isinstance(data, list) else data.get("seals", [])
+    return sorted(items, key=lambda x: x.get("timestamp", ""), reverse=True)  # newest first
+
+def paths_of(seal):
+    return [c.get("path") for c in seal.get("changes", [])]
+
+def writ_dirs():
+    return sorted(str(p.relative_to(D)) for p in D.rglob(".writ") if p.is_dir() and "home" not in p.parts)
+
+# --- project: main checkout, init -y, init files committed -----------------------
+M = D / "main"; M.mkdir()
+for a in (["git", "init", "-q", "-b", "main"],):
+    sh(M, *a)
+(M / "a.txt").write_text("".join(f"line {i}\n" for i in range(1, 11)))
+(M / "b.txt").write_text("".join(f"row {i}\n" for i in range(1, 11)))
+sh(M, "git add -A && git commit -qm base", shell=True)
+rc, out = w(M, "init", "-y")
+assert rc == 0, out
+sh(M, "git add -A && git commit -qm init --no-verify", shell=True)
+sh(M, "git", "worktree", "add", "../wt-sib", "-b", "wt-sib")
+sh(M, "git", "worktree", "add", ".claude/worktrees/cc", "-b", "worktree-cc")
+SIB, CC = D / "wt-sib", M / ".claude/worktrees/cc"
+
+# 1, 2: recognised without a second init (A1)
+rc_sib, out_sib = w(SIB, "status")
+rc_cc, out_cc = w(CC, "status")
+chk("1 writ status exits 0 in both worktrees with no second init", rc_sib == 0 and rc_cc == 0,
+    f"sib rc={rc_sib} {out_sib[:120]!r}; cc rc={rc_cc} {out_cc[:120]!r}")
+chk("2 no .writ/ outside the main checkout", writ_dirs() == ["main/.writ"], f"{writ_dirs()}")
+
+# 3: sib seals a hand edit under its own spec, path relative to the worktree (A2)
+w(SIB, "spec", "add", "sib work", "--id", "sib", "--claim", agent="sib")
+(SIB / "a.txt").write_text((SIB / "a.txt").read_text() + "sib line 11\nsib line 12\n")
+rc, out = w(SIB, "seal", "-s", "sib edit", "--spec", "sib", "--paths", "a.txt", agent="sib")
+top = (seals(M) or [{}])[0]
+chk("3 hand seal in the sibling worktree lands in the main store as a.txt under spec sib",
+    rc == 0 and paths_of(top) == ["a.txt"] and top.get("spec_id") == "sib", f"rc={rc} {out[:160]!r} top={paths_of(top)}")
+
+# 4: cc edits through the Claude Code hook, cwd = worktree (A2)
+w(CC, "spec", "add", "cc work", "--id", "cc", "--claim", agent="cc")
+(CC / "b.txt").write_text((CC / "b.txt").read_text() + "cc row 11\ncc row 12\n")
+settings = json.loads((CC / ".claude/settings.json").read_text())
+cmds = [h["command"] for e in settings["hooks"]["PostToolUse"] for h in e["hooks"] if "writ" in h["command"]]
+payload = {"session_id": S, "transcript_path": str(HOME / "t.jsonl"), "cwd": str(CC),
+           "hook_event_name": "PostToolUse", "permission_mode": "bypassPermissions", "tool_name": "Write",
+           "tool_input": {"file_path": str(CC / "b.txt"), "content": (CC / "b.txt").read_text()},
+           "tool_response": {"type": "update", "filePath": str(CC / "b.txt")}, "tool_use_id": "toolu_wt_cc"}
+before = len(seals(M))
+for c in cmds:
+    sh(CC, c, claude=True, stdin=json.dumps(payload), shell=True)
+new = seals(M)
+cc_seal = new[0] if len(new) > before else {}
+chk("4 hook edit in .claude/worktrees/cc seals b.txt (not .claude/worktrees/cc/b.txt) into the main store",
+    paths_of(cc_seal) == ["b.txt"], f"seals {before}->{len(new)} paths={paths_of(cc_seal)}")
+chk("5 the hook seal names its worktree (branch worktree-cc) somewhere in the seal record",
+    "worktree-cc" in json.dumps(cc_seal), json.dumps(cc_seal)[:200])
+
+# 6: the main checkout does not see the nested worktree's files as its own (A3)
+rc, out = w(M, "status", "--format", "json")
+chk("6 main checkout status lists nothing under .claude/worktrees/", ".claude/worktrees/" not in out,
+    out[:200])
+
+# close both specs inside their worktrees, remove cc's worktree, finish in main (A4)
+w(SIB, "spec", "done", "sib", "-s", "sib done", agent="sib")
+w(CC, "spec", "done", "cc", "-s", "cc done", agent="cc")
+sh(M, "git", "worktree", "remove", "--force", str(CC))
+head_before = sh(M, "git", "rev-parse", "HEAD")[1].strip()
+rc, out = w(M, "finish", "-y")
+head_after = sh(M, "git", "rev-parse", "HEAD")[1].strip()
+head_a = sh(M, "git", "show", "HEAD:a.txt")[1]
+head_b = sh(M, "git", "show", "HEAD:b.txt")[1]
+chk("7 finish in main commits the sibling worktree's sealed lines",
+    "sib line 11\nsib line 12\n" in head_a, f"finish rc={rc} {out[-200:]!r}")
+chk("8 finish in main commits the removed worktree's sealed lines (from the store)",
+    "cc row 11\ncc row 12\n" in head_b, f"HEAD:b.txt tail={head_b[-40:]!r}")
+files = sh(M, "git", "show", "--name-only", "--format=", "HEAD")[1]
+rc_s, out_s = w(M, "doctor", "--survival")
+chk("9 finish made a commit, it holds no .claude/worktrees/ path, and survival is green",
+    head_after != head_before and ".claude/worktrees/" not in files and rc_s == 0,
+    f"new commit={head_after != head_before} files={files.split()} survival rc={rc_s} {out_s[:160]!r}")
+
+# guards: must pass on any version
+chk("10 git still lists the sibling worktree after finish (writ never removes a worktree)",
+    str(SIB) in sh(M, "git", "worktree", "list")[1])
+COPY = D / "copy"
+sh(D, "rsync -a --exclude .git --exclude .writ --exclude .claude/worktrees main/ copy/", shell=True)
+rc, out = w(COPY, "status")
+chk("11 a plain copy of the checkout (no .git link to this repo) is not adopted: status fails there",
+    rc != 0 and not (COPY / ".writ").exists(), f"rc={rc} {out[:120]!r}")
+
+print(f"{ran - fails}/{DECLARED}" + ("" if ran == DECLARED else f"  ({ran} ran)"))
+sys.exit(1 if fails or ran != DECLARED else 0)
+PY

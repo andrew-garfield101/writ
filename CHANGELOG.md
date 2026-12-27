@@ -5,6 +5,12 @@ All notable changes to writ will be documented in this file.
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 This project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- A git worktree is a writ checkout with no second `writ init`. Every writ command, and the auto seal hook, finds the store the same way: `WRIT_DIR` when set, otherwise the first directory up from where it runs that holds `.writ/` or `.git`; when that is a linked worktree (its `.git` is a file), git's common directory leads to the main checkout, whose `.writ/` is the store. So `writ status`, `seal`, `doctor`, `log` and `show` work inside a worktree (a sibling `git worktree add ../x`, or Claude Code's `.claude/worktrees/<name>`) and from any subdirectory, with paths relative to that checkout; a path you type is taken relative to the directory you typed it in. Each worktree keeps its own state in the main store under `.writ/workspaces/wt-<git worktree id>/`, created the first time writ runs there, and nothing is written inside the worktree. A seal made in a worktree records the worktree, its branch and its git HEAD commit in a new signed `origin` field; seals without it hash and verify exactly as before. `writ log --all` in the main checkout lists the seals made in its worktrees. `writ init` inside a worktree exits 1, writes nothing and names the main checkout's store (or, when main has none, says to run `writ init` there); a new `.writignore` lists `.claude/worktrees/`, and a worktree's `.git` file is never counted as a change. The main checkout still never counts a nested worktree's files as its own. (findings 267, 268)
+
 ## [0.4.7] — 2026-12-26
 
 ### Fixed

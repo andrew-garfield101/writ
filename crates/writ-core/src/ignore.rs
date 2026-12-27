@@ -39,7 +39,10 @@ use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use ignore::Match;
 
 /// Directory names that are ALWAYS ignored, regardless of ignore file contents.
-const ALWAYS_IGNORED_DIRS: &[&str] = &[".writ"];
+/// `.writ` is writ's own store. `.git` is git's, a directory in a main
+/// checkout and a file in a linked worktree (finding 267): never tracked,
+/// whatever an ignore file says.
+const ALWAYS_IGNORED_DIRS: &[&str] = &[".writ", ".git"];
 
 /// Default ignore rules used when no `.writignore` file exists.
 const DEFAULT_IGNORE_DIRS: &[&str] = &[
@@ -296,7 +299,12 @@ impl IgnoreRules {
                 global.add_content(&path.display().to_string(), &content);
             }
         }
-        let info_exclude = repo_root.join(".git").join("info").join("exclude");
+        // Finding 267: a linked worktree reads git's shared exclude file,
+        // in the main checkout's git dir.
+        let git_dir = crate::locate::worktree_at(repo_root)
+            .map(|wt| wt.main_root.join(".git"))
+            .unwrap_or_else(|| repo_root.join(".git"));
+        let info_exclude = git_dir.join("info").join("exclude");
         if let Some(content) = read_optional(&info_exclude, &mut read_errors) {
             global.add_content(".git/info/exclude", &content);
         }
@@ -630,7 +638,13 @@ const WRITIGNORE_DEFAULTS: &[&str] = &[
     ".venv",
     "__pycache__",
     ".pytest_cache",
+    WORKTREES_LINE,
 ];
+
+/// Finding 267: Claude Code makes its worktrees at `.claude/worktrees/<name>`.
+/// Each is its own checkout with its own state in the store; main never
+/// counts their files as its own.
+const WORKTREES_LINE: &str = ".claude/worktrees/";
 
 /// Create a `.writignore` file in the repo root if one doesn't exist.
 ///

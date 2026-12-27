@@ -122,6 +122,12 @@ pub struct Repository {
     settings: crate::settings::WritSettings,
     /// Active workspace name. Defaults to "main".
     active_workspace: String,
+    /// Sprint 12 item 2: set by the worktree fold for the converge seal it
+    /// makes ([`Self::set_converged_from`]); signed on that seal.
+    converged_from: Option<crate::seal::ConvergedFrom>,
+    /// Finding 267: set when this checkout is a linked git worktree whose
+    /// store is the main checkout's (`active_workspace` is `wt-<id>`).
+    worktree: Option<crate::locate::WorktreeInfo>,
     /// When true, a seal may remove lines that earlier seals of the same
     /// spec added (`--force`). When false (default) such a seal is refused
     /// with `WritError::OwnLinesRemoved` (finding 42).
@@ -369,7 +375,8 @@ impl Repository {
     ///
     /// Creates the `.writ/` directory structure.
     pub fn init(root: &Path) -> WritResult<Self> {
-        let writ_dir = root.join(WRIT_DIR);
+        Self::refuse_init_in_worktree(root)?;
+        let writ_dir = crate::locate::store_dir(root);
 
         if writ_dir.exists() {
             return Err(WritError::AlreadyExists);
@@ -402,6 +409,27 @@ impl Repository {
         Self::open(root)
     }
 
+    /// Finding 267: a linked git worktree never gets a store of its own.
+    /// Inside one, init is refused naming the main checkout's store, or,
+    /// when main has none, saying init runs in the main checkout.
+    pub fn refuse_init_in_worktree(dir: &Path) -> WritResult<()> {
+        match crate::locate::worktree_containing(dir) {
+            None => Ok(()),
+            Some(wt) => {
+                let main_store = crate::locate::store_dir(&wt.main_root);
+                if main_store.is_dir() {
+                    Err(WritError::InitInWorktree {
+                        main_store: main_store.display().to_string(),
+                    })
+                } else {
+                    Err(WritError::WorktreeWithoutStore {
+                        main_root: wt.main_root.display().to_string(),
+                    })
+                }
+            }
+        }
+    }
+
     /// Open an existing writ repository.
     ///
     /// Searches for `.writ/` in the given directory. Loads compression
@@ -416,7 +444,101 @@ impl Repository {
     /// `WritError::LockTimeout`, retries the path later instead of blocking
     /// the agent.
     pub fn open_bounded(root: &Path, lock_timeout: Duration) -> WritResult<Self> {
-        let writ_dir = root.join(WRIT_DIR);
+        Self::open_paths(root, &crate::locate::store_dir(root), lock_timeout)
+    }
+
+    /// Findings 267, 268: open the store a command started in `dir` uses,
+    /// by [`crate::locate::discover`]: from a subdirectory, from a linked git
+    /// worktree (main's store, the worktree's own workspace), or from
+    /// `WRIT_DIR`.
+    pub fn discover(dir: &Path) -> WritResult<Self> {
+        Self::open_at(&crate::locate::discover(dir)?, Self::LOCK_TIMEOUT)
+    }
+
+    /// Open the store at `loc`, entering the worktree's workspace when `loc`
+    /// is a linked git worktree (created on first contact).
+    pub fn open_at(loc: &crate::locate::Location, lock_timeout: Duration) -> WritResult<Self> {
+        let mut repo = Self::open_paths(&loc.root, &loc.writ_dir, lock_timeout)?;
+        if let Some(wt) = &loc.worktree {
+            repo.enter_worktree(wt)?;
+        }
+        Ok(repo)
+    }
+
+    /// Sprint 12 item 2: the next seals record `c` as `converged_from`
+    /// (None clears it).
+    pub fn set_converged_from(&mut self, c: Option<crate::seal::ConvergedFrom>) {
+        self.converged_from = c;
+    }
+
+    /// The linked git worktree this checkout is, when it is one.
+    pub fn worktree(&self) -> Option<&crate::locate::WorktreeInfo> {
+        self.worktree.as_ref()
+    }
+
+    /// Finding 267: make `wt`'s workspace active, creating it on first
+    /// contact under the repository lock. Its index is seeded from the
+    /// worktree's git HEAD tree (blobs the store already holds are not
+    /// stored twice), its HEAD starts at main's HEAD seal, and its
+    /// `config.toml` records kind, path, branch and base commit. Nothing is
+    /// written inside the worktree checkout.
+    fn enter_worktree(&mut self, wt: &crate::locate::WorktreeInfo) -> WritResult<()> {
+        let name = wt.workspace();
+        let ws_dir = self.writ_dir.join("workspaces").join(&name);
+        if !ws_dir.join("config.toml").exists() {
+            let _lock = self.lock()?;
+            if !ws_dir.join("config.toml").exists() {
+                self.create_worktree_workspace(wt, &ws_dir)?;
+            }
+        }
+        self.active_workspace = name;
+        self.worktree = Some(wt.clone());
+        Ok(())
+    }
+
+    fn create_worktree_workspace(
+        &self,
+        wt: &crate::locate::WorktreeInfo,
+        ws_dir: &Path,
+    ) -> WritResult<()> {
+        fs::create_dir_all(ws_dir.join("heads"))?;
+        let index = self.worktree_head_index()?;
+        index.save(&ws_dir.join("index.json"))?;
+        let main_head = fs::read_to_string(self.writ_dir.join("workspaces/main/HEAD"))
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        atomic_write(&ws_dir.join("HEAD"), main_head.as_bytes())?;
+        let config = crate::workspace::WorkspaceConfig {
+            name: wt.workspace(),
+            path: self.root.display().to_string(),
+            ancestor_seal: (!main_head.is_empty()).then_some(main_head),
+            created_from: "main".to_string(),
+            kind: Some(crate::workspace::KIND_GIT_WORKTREE.to_string()),
+            branch: wt.branch(),
+            base_commit: wt.head_commit(),
+        };
+        let toml = toml::to_string_pretty(&config)
+            .map_err(|e| WritError::Other(format!("failed to serialize workspace config: {e}")))?;
+        atomic_write(&ws_dir.join("config.toml"), toml.as_bytes())
+    }
+
+    /// The index of the worktree's git HEAD tree, each blob stored. Empty
+    /// without git support.
+    fn worktree_head_index(&self) -> WritResult<Index> {
+        #[allow(unused_mut)]
+        let mut index = Index::default();
+        #[cfg(feature = "bridge")]
+        if let Ok(git_repo) = git2::Repository::open(&self.root) {
+            if let Ok(tree) = git_repo.head().and_then(|h| h.peel_to_tree()) {
+                let mut changes = Vec::new();
+                self.walk_git_tree(&git_repo, &tree, "", &mut index, &mut changes)?;
+            }
+        }
+        Ok(index)
+    }
+
+    fn open_paths(root: &Path, writ_dir: &Path, lock_timeout: Duration) -> WritResult<Self> {
+        let writ_dir = writ_dir.to_path_buf();
 
         if !writ_dir.exists() {
             return Err(WritError::NotARepo);
@@ -500,6 +622,8 @@ impl Repository {
             enforce_claims,
             settings,
             active_workspace: "main".to_string(),
+            worktree: None,
+            converged_from: None,
             allow_own_line_removal: false,
             allow_removal_paths: HashSet::new(),
             lock_timeout,
@@ -548,7 +672,7 @@ impl Repository {
             })?;
             return Self::open_workspace(project_root, &pointer.workspace);
         }
-        Self::open(dir)
+        Self::discover(dir)
     }
 
     /// Enable or disable hard scope enforcement on seal().
@@ -1581,6 +1705,14 @@ impl Repository {
         seal.allow_removals = allowed;
         seal.override_context = override_context;
         seal.attributed_by = self.attributed_by.clone();
+        seal.converged_from = self.converged_from.clone();
+        // Finding 267: a seal made in a linked git worktree says which, on
+        // which branch, at which commit (signed).
+        seal.origin = self.worktree.as_ref().map(|wt| crate::seal::SealOrigin {
+            worktree: wt.id.clone(),
+            branch: wt.branch(),
+            head_commit: wt.head_commit().unwrap_or_default(),
+        });
 
         seal.secure(signing_key.as_ref());
 
@@ -2485,6 +2617,22 @@ impl Repository {
             let Ok(seal) = self.load_seal(&id) else {
                 break;
             };
+            // Sprint 12 item 2 (CC ruling): a worktree fold's converge seal
+            // accounts for the paths it recorded; they are never "sealed
+            // with no spec", unless a newer seal with no spec took them.
+            if seal.converged_from.is_some() {
+                for c in &seal.changes {
+                    if !found.contains_key(&c.path)
+                        && open
+                            .get(&c.path)
+                            .is_some_and(|h| c.new_hash.as_ref() == Some(h))
+                    {
+                        open.remove(&c.path);
+                    }
+                }
+                current = seal.parent.clone();
+                continue;
+            }
             if seal.spec_id.is_none() {
                 for c in &seal.changes {
                     if open
@@ -4462,7 +4610,7 @@ impl Repository {
         };
 
         // Reject if target already contains a .writ/ directory.
-        if target_dir.join(".writ").exists() {
+        if crate::locate::store_dir(&target_dir).exists() {
             return Err(WritError::Other(format!(
                 "target directory '{}' already contains a .writ/ directory",
                 target_dir.display()
@@ -4526,6 +4674,9 @@ impl Repository {
             path: target_dir.to_string_lossy().to_string(),
             ancestor_seal: source_head.clone(),
             created_from: source_ws.to_string(),
+            kind: None,
+            branch: None,
+            base_commit: None,
         };
         let config_toml = toml::to_string_pretty(&config).map_err(|e| {
             WritError::Other(format!("failed to serialize workspace config: {}", e))
@@ -4823,6 +4974,62 @@ impl Repository {
         missing.sort();
         missing.dedup();
         Ok((all_seals, missing))
+    }
+
+    /// Finding 267: [`Self::log_all_with_missing`] plus the seals of every
+    /// linked git worktree's workspace (their HEAD and spec heads), so `writ
+    /// log --all` in the main checkout lists the work sealed in its
+    /// worktrees. Survival and finish keep reading the active workspace
+    /// only (folding a worktree is sprint 12 item 2).
+    pub fn log_all_with_worktrees(&self) -> WritResult<(Vec<Seal>, Vec<String>)> {
+        let (mut all, missing) = self.log_all_with_missing()?;
+        let mut seen: HashSet<String> = all.iter().map(|s| s.id.clone()).collect();
+        let ws_root = self.writ_dir.join("workspaces");
+        let Ok(rd) = fs::read_dir(&ws_root) else {
+            return Ok((all, missing));
+        };
+        let mut names: Vec<String> = rd
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| *n != self.active_workspace)
+            .filter(|n| {
+                crate::workspace::WorkspaceConfig::load(&self.writ_dir, n)
+                    .is_some_and(|c| c.is_git_worktree())
+            })
+            .collect();
+        names.sort();
+        for name in names {
+            let dir = ws_root.join(&name);
+            let mut tips: Vec<String> = fs::read_to_string(dir.join("HEAD"))
+                .ok()
+                .map(|h| h.trim().to_string())
+                .into_iter()
+                .collect();
+            if let Ok(heads) = fs::read_dir(dir.join("heads")) {
+                for e in heads.flatten() {
+                    if let Ok(t) = fs::read_to_string(e.path()) {
+                        tips.push(t.trim().to_string());
+                    }
+                }
+            }
+            for tip in tips.into_iter().filter(|t| !t.is_empty()) {
+                let mut current = Some(tip);
+                while let Some(id) = current {
+                    if !seen.insert(id.clone()) {
+                        break;
+                    }
+                    match self.load_seal(&id) {
+                        Ok(seal) => {
+                            current = seal.parent.clone();
+                            all.push(seal);
+                        }
+                        Err(_) => break,
+                    }
+                }
+            }
+        }
+        all.sort_by_key(|s| std::cmp::Reverse(s.timestamp));
+        Ok((all, missing))
     }
 
     /// Build per-agent activity summaries from seal history.

@@ -105,8 +105,11 @@ impl StatCache {
     /// Load the cache for a scan of `repo_root`. Without a `.writ/`
     /// directory the cache is in-memory only and never saved.
     pub fn open(repo_root: &Path) -> Self {
-        let writ_dir = repo_root.join(".writ");
-        let path = writ_dir.is_dir().then(|| writ_dir.join(STAT_CACHE_FILE));
+        // Finding 267: a linked worktree keeps its own cache, in its
+        // workspace directory under main's store.
+        let path = crate::locate::state_dir_for(repo_root)
+            .filter(|d| d.is_dir())
+            .map(|d| d.join(STAT_CACHE_FILE));
         let old = path
             .as_ref()
             .and_then(|p| fs::read(p).ok())

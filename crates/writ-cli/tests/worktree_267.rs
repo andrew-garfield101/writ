@@ -425,7 +425,6 @@ fn seal_lands_in_main(
 // ── A sibling worktree (267) ───────────────────────────────────────────
 
 #[test]
-#[ignore = "finding 267: status, doctor and log in a sibling worktree say not a writ repository (sprint 12 item 1, Amis)"]
 fn status_doctor_and_log_in_a_sibling_worktree_find_mains_store() {
     let p = Project::new("sib-read");
     let wt = p.sibling();
@@ -435,7 +434,6 @@ fn status_doctor_and_log_in_a_sibling_worktree_find_mains_store() {
 }
 
 #[test]
-#[ignore = "finding 267: seal --paths in a sibling worktree fails (sprint 12 item 1, Amis)"]
 fn seal_in_a_sibling_worktree_lands_in_mains_store_under_the_worktree_path() {
     let p = Project::new("sib-seal");
     let wt = p.sibling();
@@ -463,7 +461,6 @@ fn seal_in_a_sibling_worktree_lands_in_mains_store_under_the_worktree_path() {
 // ── Subdirectories (268) ───────────────────────────────────────────────
 
 #[test]
-#[ignore = "finding 268: status, doctor and log from a subdirectory of main say not a writ repository (sprint 12 item 1, Amis)"]
 fn commands_in_a_subdirectory_of_main_find_the_store() {
     let p = Project::new("main-sub");
     let mut f = Failures::default();
@@ -476,7 +473,6 @@ fn commands_in_a_subdirectory_of_main_find_the_store() {
 }
 
 #[test]
-#[ignore = "findings 267, 268: commands from a subdirectory of a sibling worktree fail (sprint 12 item 1, Amis)"]
 fn commands_in_a_subdirectory_of_a_sibling_worktree_find_mains_store() {
     let p = Project::new("sib-sub");
     let wt = p.sibling();
@@ -495,7 +491,6 @@ fn commands_in_a_subdirectory_of_a_sibling_worktree_find_mains_store() {
 // ── The Claude Code layout (267, 268) ──────────────────────────────────
 
 #[test]
-#[ignore = "findings 267, 268: commands in .claude/worktrees/x say not a writ repository (sprint 12 item 1, Amis)"]
 fn commands_in_a_claude_code_layout_worktree_find_mains_store_with_worktree_paths() {
     let p = Project::new("cc-cli");
     let wt = p.claude_layout();
@@ -513,7 +508,6 @@ fn commands_in_a_claude_code_layout_worktree_find_mains_store_with_worktree_path
 /// `WRIT_DIR` names another repository's store; run in main, the commands
 /// read that store, not main's.
 #[test]
-#[ignore = "finding 268: WRIT_DIR is not read (sprint 12 item 1, Amis)"]
 fn writ_dir_names_the_store_over_discovery() {
     let p = Project::new("writ-dir");
     let other = Project::new("writ-dir-other");
@@ -558,7 +552,6 @@ fn writ_dir_names_the_store_over_discovery() {
 // ── init inside a worktree ─────────────────────────────────────────────
 
 #[test]
-#[ignore = "finding 267: writ init inside a worktree makes a second store (sprint 12 item 1, Amis)"]
 fn init_inside_a_worktree_refuses_a_second_store_and_names_mains() {
     let p = Project::new("init-wt");
     let mut f = Failures::default();
@@ -613,7 +606,6 @@ fn init_inside_a_worktree_refuses_a_second_store_and_names_mains() {
 /// (the worktree HEAD when it sealed). Field names are Amis's; the values
 /// are asserted anywhere in the record.
 #[test]
-#[ignore = "finding 267: a worktree seal records no worktree, branch or base commit (sprint 12 item 1, Amis)"]
 fn a_worktree_seal_records_the_worktree_id_branch_and_base_commit() {
     let p = Project::new("origin");
     let wt = p.sibling();
@@ -667,7 +659,6 @@ fn a_worktree_seal_records_the_worktree_id_branch_and_base_commit() {
 /// it into main's store under the worktree relative path (`f.txt`), never
 /// under `.claude/worktrees/x/...`.
 #[test]
-#[ignore = "finding 267: the hook skips a worktree edit instead of sealing it under the worktree path (sprint 12 item 1, Amis)"]
 fn the_hook_seals_a_claude_code_layout_worktree_edit_under_the_worktree_path() {
     let p = Project::new("hook-cc");
     let wt = p.claude_layout();
@@ -682,7 +673,6 @@ fn the_hook_seals_a_claude_code_layout_worktree_edit_under_the_worktree_path() {
 
 /// The same from a sibling worktree: today the hook finds no store there.
 #[test]
-#[ignore = "finding 267: the hook in a sibling worktree records nothing (sprint 12 item 1, Amis)"]
 fn the_hook_seals_a_sibling_worktree_edit_into_mains_store() {
     let p = Project::new("hook-sib");
     let wt = p.sibling();

@@ -841,8 +841,12 @@ fn f263_hooks_log_records_the_skip_with_its_own_reason() {
         || format!("263: a skip record for {NOTE} says it is ignored: {log:#?}"),
     );
 
+    // Fired from main's own directory: since sprint 12 item 1 (finding 267)
+    // a hook fired from inside the worktree seals the edit into the
+    // worktree's own workspace (worktree_267.rs), so the nested repository
+    // skip is main's case.
     let wt = Project::new("log-wt", Shape::BareWorktree);
-    wt.edit(&wt.wt(), WT_NEW, "new in worktree\n");
+    wt.edit(&wt.root, WT_NEW, "new in worktree\n");
     let log = wt.hooks_log();
     let wt_skips = skips_of(&log, WT_NEW);
     f.check(!wt_skips.is_empty(), || {

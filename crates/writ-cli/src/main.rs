@@ -1432,11 +1432,12 @@ fn main() {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
 
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
     let cwd = std::env::current_dir().unwrap_or_else(|e| {
         eprintln!("error: cannot determine current directory: {e}");
         process::exit(1);
     });
+    let cwd = locate_checkout(&mut cli.command, cwd);
 
     // Finding 227: only a seal says "seal refused" for an unreadable spec
     // record; every other command names the record neutrally.
@@ -1558,12 +1559,9 @@ fn main() {
             // subagent's hand-typed --auto fix resolves to its parent; the
             // one subagent candidate is used instead.
             let mut spec = spec;
-            if let (Some(ps), Some(writ_dir)) = (
-                paths.as_deref(),
-                cwd.ancestors()
-                    .map(|d| d.join(".writ"))
-                    .find(|d| d.is_dir()),
-            ) {
+            if let (Some(ps), Some(writ_dir)) =
+                (paths.as_deref(), writ_core::locate::find_store(&cwd))
+            {
                 match writ_core::auto_seal::ambiguous_gate(&writ_dir, &agent, ps, auto) {
                     Ok(None) => {}
                     Ok(Some(sub)) => {
@@ -1619,12 +1617,9 @@ fn main() {
                 !auto,
             );
             if result.is_ok() {
-                if let (Some(ps), Some(writ_dir)) = (
-                    sealed_paths.as_deref(),
-                    cwd.ancestors()
-                        .map(|d| d.join(".writ"))
-                        .find(|d| d.is_dir()),
-                ) {
+                if let (Some(ps), Some(writ_dir)) =
+                    (sealed_paths.as_deref(), writ_core::locate::find_store(&cwd))
+                {
                     writ_core::auto_seal::clear_ambiguous(&writ_dir, ps);
                 }
             }
@@ -1973,13 +1968,15 @@ fn main() {
                 force,
                 keep_days,
                 format,
-            } => gc_store_precheck(&cwd.join(".writ"), dry_run, force).and_then(|()| {
-                if committed {
-                    cmd_gc_committed(&cwd, dry_run, yes, keep_days, &format)
-                } else {
-                    cmd_gc_run(&cwd, dry_run, yes, &format)
-                }
-            }),
+            } => gc_store_precheck(&writ_core::locate::store_for(&cwd), dry_run, force).and_then(
+                |()| {
+                    if committed {
+                        cmd_gc_committed(&cwd, dry_run, yes, keep_days, &format)
+                    } else {
+                        cmd_gc_run(&cwd, dry_run, yes, &format)
+                    }
+                },
+            ),
             GcCommands::Status { format } => cmd_gc_status(&cwd, &format),
             GcCommands::Storage { format } => cmd_gc_storage(&cwd, &format),
             GcCommands::Audit { format } => cmd_gc_audit(&cwd, &format),
@@ -2091,6 +2088,70 @@ fn main() {
 // ---------------------------------------------------------------------------
 // Shared CLI helpers
 // ---------------------------------------------------------------------------
+
+/// Findings 267, 268: the directory every command runs from. `writ init`
+/// inside a linked git worktree is refused here, before anything is
+/// written. Every other command except init and uninit runs from the
+/// checkout top [`writ_core::locate::discover`] finds (a subdirectory's
+/// checkout, a worktree, `WRIT_DIR`), and a path the user typed is taken
+/// relative to the directory they typed it in.
+fn locate_checkout(command: &mut Commands, cwd: PathBuf) -> PathBuf {
+    if matches!(command, Commands::Init { .. } | Commands::Install { .. }) {
+        if let Err(e) = Repository::refuse_init_in_worktree(&cwd) {
+            eprintln!("{} {e}", "error:".red().bold());
+            process::exit(1);
+        }
+        return cwd;
+    }
+    // A `writ workspace` directory names its workspace with a pointer file;
+    // `Repository::open_from_dir` follows it from exactly this directory.
+    if matches!(
+        command,
+        Commands::Uninit { .. } | Commands::Uninstall { .. }
+    ) || cwd.join(".writ-workspace").exists()
+    {
+        return cwd;
+    }
+    let Ok(loc) = writ_core::locate::discover(&cwd) else {
+        return cwd;
+    };
+    if loc.root != cwd {
+        rebase_typed_paths(command, &loc.root, &cwd);
+    }
+    loc.root
+}
+
+/// Rewrite the paths a command was given, typed relative to `cwd`, as
+/// paths relative to the checkout top `root` (finding 268, CC note 1).
+fn rebase_typed_paths(command: &mut Commands, root: &Path, cwd: &Path) {
+    let one = |p: &mut String| {
+        let dir = p.ends_with('/');
+        let mut r = writ_core::locate::relative_to_root(root, cwd, p);
+        if dir && !r.ends_with('/') {
+            r.push('/');
+        }
+        *p = r;
+    };
+    let many = |ps: &mut Option<Vec<String>>| {
+        for p in ps.iter_mut().flatten() {
+            one(p);
+        }
+    };
+    match command {
+        Commands::Seal { paths, .. } => many(paths),
+        Commands::Restore { paths, .. } => many(paths),
+        Commands::Diff { file, .. } => {
+            if let Some(f) = file {
+                one(f);
+            }
+        }
+        Commands::Why { path, .. } => one(path),
+        Commands::Spec {
+            action: SpecCommands::Done { paths, .. },
+        } => many(paths),
+        _ => {}
+    }
+}
 
 /// Finding 227 (ruling, item 7): the 218 text "seal refused: ..." is a
 /// seal's; any other command that meets an unreadable spec record (spec
@@ -2335,7 +2396,7 @@ fn detect_agent_from_env() -> Option<String> {
 /// Check if `writ context` was run recently by reading the `.writ/.context_token` file.
 /// Returns true if the token exists and is less than 4 hours old.
 fn check_context_token(cwd: &Path) -> bool {
-    let token_path = cwd.join(".writ").join(".context_token");
+    let token_path = writ_core::locate::store_for(&cwd).join(".context_token");
     match std::fs::read_to_string(&token_path) {
         Ok(ts) => {
             if let Ok(token_time) = ts.trim().parse::<i64>() {
@@ -2539,7 +2600,7 @@ fn generated_untracked_line(root: &Path) -> Option<String> {
 
 /// Identities with a public key in `.writ/keys` (empty when there is none).
 fn signing_key_names(cwd: &Path) -> std::collections::BTreeSet<String> {
-    std::fs::read_dir(cwd.join(".writ").join("keys"))
+    std::fs::read_dir(writ_core::locate::store_for(&cwd).join("keys"))
         .into_iter()
         .flatten()
         .flatten()
@@ -2618,7 +2679,7 @@ fn cmd_init(
 
     // Phase 1+2: Interactive flow collects user preferences via prompts.
     let mut plan = init::plan_init(&opts)?;
-    let writ_dir = cwd.join(".writ");
+    let writ_dir = writ_core::locate::store_for(&cwd);
     let config_path = writ_dir.join("config.toml");
     // Finding 82: a rerun keeps the existing config; see init::rerun_config.
     let rerun_text = if plan.scan.writ_already_initialized {
@@ -2934,7 +2995,7 @@ fn cmd_uninit(
     format: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
     // Check if .writ/ exists at all.
-    if !cwd.join(".writ").exists() {
+    if !writ_core::locate::store_for(&cwd).exists() {
         if format == "json" {
             println!(
                 "{}",
@@ -3921,7 +3982,7 @@ fn cmd_log(
         (None, true) => {
             // Finding 262: seals the history names that the store no longer
             // holds are a note on stderr, never an error.
-            let (seals, missing) = repo.log_all_with_missing()?;
+            let (seals, missing) = repo.log_all_with_worktrees()?;
             print_missing_seals_note(&repo, &missing);
             seals
         }
@@ -4646,7 +4707,7 @@ fn cmd_context(
     }
 
     // C.14: Write context token so `writ seal` can verify context was run.
-    let token_path = cwd.join(".writ").join(".context_token");
+    let token_path = writ_core::locate::store_for(&cwd).join(".context_token");
     let _ = std::fs::write(&token_path, chrono::Utc::now().timestamp().to_string());
 
     Ok(())
@@ -5877,7 +5938,7 @@ fn cmd_finish(
 
     // Auto-GC: if enabled, prune committed objects when threshold is exceeded.
     {
-        let writ_dir = cwd.join(".writ");
+        let writ_dir = writ_core::locate::store_for(&cwd);
         let gc_config = writ_core::gc::GcConfig::load(&writ_dir).unwrap_or_default();
         let store_clean = match writ_core::gc::check_store(&writ_dir) {
             Ok(check) => check.is_clean(),
@@ -8109,7 +8170,7 @@ fn cmd_converge_all(
             .auto_resolve_min_confidence
             .unwrap_or(0.85);
 
-        let writ_dir = cwd.join(".writ");
+        let writ_dir = writ_core::locate::store_for(&cwd);
         let logger = writ_core::security::SecurityEventLogger::new(&writ_dir);
 
         let mut resolved_count = 0usize;
@@ -8186,7 +8247,7 @@ fn cmd_converge_all(
         }
     } else if effective_apply && !report.escalations.is_empty() {
         // Not auto-resolving — save all escalations for `writ resolve`.
-        let writ_dir = cwd.join(".writ");
+        let writ_dir = writ_core::locate::store_for(&cwd);
         let pending_dir = writ_dir.join("convergence");
         std::fs::create_dir_all(&pending_dir)?;
         let pending_path = pending_dir.join("pending.json");
@@ -8336,7 +8397,7 @@ fn cmd_resolve(
     all: bool,
     format: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let writ_dir = cwd.join(".writ");
+    let writ_dir = writ_core::locate::store_for(&cwd);
     let pending_path = writ_dir.join("convergence/pending.json");
 
     let escalations: Vec<writ_core::convergence::PipelineEscalation> = if pending_path.exists() {
@@ -9529,7 +9590,7 @@ fn cmd_security_events(
     limit: Option<usize>,
     format: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let writ_dir = cwd.join(".writ");
+    let writ_dir = writ_core::locate::store_for(&cwd);
     if !writ_dir.exists() {
         return Err("not a writ repository (no .writ directory)".into());
     }
@@ -9628,7 +9689,7 @@ fn cmd_analytics(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use writ_core::analytics::AnalyticsReport;
 
-    let writ_dir = cwd.join(".writ");
+    let writ_dir = writ_core::locate::store_for(&cwd);
     let report = AnalyticsReport::generate(&writ_dir)?;
 
     let agents: Vec<_> = match agent_filter {
@@ -9753,7 +9814,7 @@ fn cmd_gc_audit(cwd: &Path, format: &str) -> Result<(), Box<dyn std::error::Erro
 
     let repo = Repository::open_from_dir(cwd)?;
     let specs = repo.list_specs()?;
-    let writ_dir = cwd.join(".writ");
+    let writ_dir = writ_core::locate::store_for(&cwd);
     let all_seals = load_all_seals(&writ_dir)?;
 
     // Storage overview.
@@ -9933,7 +9994,7 @@ fn cmd_gc_committed(
 
     let repo = Repository::open_from_dir(cwd)?;
     let specs = repo.list_specs()?;
-    let writ_dir = cwd.join(".writ");
+    let writ_dir = writ_core::locate::store_for(&cwd);
 
     let plan = GcPlan::generate_committed(&writ_dir, &specs, keep_days)?;
     let json = match format {
@@ -10032,7 +10093,7 @@ fn cmd_gc_run(
     yes: bool,
     format: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let writ_dir = cwd.join(".writ");
+    let writ_dir = writ_core::locate::store_for(&cwd);
     if !writ_dir.exists() {
         return Err("not a writ repository (no .writ directory)".into());
     }
@@ -10288,7 +10349,7 @@ fn cmd_gc_run(
 }
 
 fn cmd_gc_status(cwd: &Path, format: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let writ_dir = cwd.join(".writ");
+    let writ_dir = writ_core::locate::store_for(&cwd);
     if !writ_dir.exists() {
         return Err("not a writ repository (no .writ directory)".into());
     }
@@ -10487,7 +10548,7 @@ fn cmd_gc_storage(cwd: &Path, format: &str) -> Result<(), Box<dyn std::error::Er
 }
 
 fn cmd_gc_log(cwd: &Path, limit: usize, format: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let writ_dir = cwd.join(".writ");
+    let writ_dir = writ_core::locate::store_for(&cwd);
     if !writ_dir.exists() {
         return Err("not a writ repository (no .writ directory)".into());
     }
@@ -10552,7 +10613,7 @@ fn cmd_config_set(
     value: &str,
     format: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let writ_dir = cwd.join(".writ");
+    let writ_dir = writ_core::locate::store_for(&cwd);
     if !writ_dir.exists() {
         return Err("not a writ repository (no .writ directory)".into());
     }
@@ -10585,7 +10646,7 @@ fn cmd_config_set(
 }
 
 fn cmd_config_get(cwd: &Path, key: &str, format: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let writ_dir = cwd.join(".writ");
+    let writ_dir = writ_core::locate::store_for(&cwd);
     if !writ_dir.exists() {
         return Err("not a writ repository (no .writ directory)".into());
     }
@@ -10630,7 +10691,7 @@ fn cmd_config_get(cwd: &Path, key: &str, format: &str) -> Result<(), Box<dyn std
 }
 
 fn cmd_config_list(cwd: &Path, format: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let writ_dir = cwd.join(".writ");
+    let writ_dir = writ_core::locate::store_for(&cwd);
     if !writ_dir.exists() {
         return Err("not a writ repository (no .writ directory)".into());
     }
@@ -10668,7 +10729,7 @@ fn cmd_config_list(cwd: &Path, format: &str) -> Result<(), Box<dyn std::error::E
 }
 
 fn cmd_config_unset(cwd: &Path, key: &str, format: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let writ_dir = cwd.join(".writ");
+    let writ_dir = writ_core::locate::store_for(&cwd);
     if !writ_dir.exists() {
         return Err("not a writ repository (no .writ directory)".into());
     }
@@ -10867,11 +10928,7 @@ fn cmd_hook(cwd: &Path) -> Result<(), Box<dyn std::error::Error>> {
 /// repository (no migration, no lock) and never fails the host's exit:
 /// problems go to stderr, which the hook discards.
 fn cmd_session_end(cwd: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    let Some(writ_dir) = cwd
-        .ancestors()
-        .map(|d| d.join(".writ"))
-        .find(|d| d.is_dir())
-    else {
+    let Some(writ_dir) = writ_core::locate::find_store(&cwd) else {
         return Ok(());
     };
     let mut input = String::new();

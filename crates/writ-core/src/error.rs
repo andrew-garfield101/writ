@@ -8,6 +8,12 @@ use std::io;
 pub enum WritError {
     /// The current directory is not a writ repository.
     NotARepo,
+    /// Finding 267: a linked git worktree whose main checkout has no writ
+    /// store. `writ init` runs in the main checkout, nowhere else.
+    WorktreeWithoutStore { main_root: String },
+    /// Finding 267: `writ init` inside a linked git worktree. Its store is
+    /// the main checkout's; a second one is never made.
+    InitInWorktree { main_store: String },
     /// A writ repository already exists here.
     AlreadyExists,
     /// An I/O error occurred.
@@ -296,6 +302,16 @@ impl fmt::Display for WritError {
             WritError::NotARepo => write!(
                 f,
                 "not a writ repository (missing .writ/) — run `writ init` to initialize"
+            ),
+            WritError::WorktreeWithoutStore { main_root } => write!(
+                f,
+                "this is a git worktree of {main_root}, which has no writ store; \
+                 run `writ init` in {main_root}, nowhere else, and this worktree uses that store"
+            ),
+            WritError::InitInWorktree { main_store } => write!(
+                f,
+                "this is a git worktree; its writ store is {main_store}. \
+                 Nothing was written: run writ commands here, no init needed"
             ),
             WritError::AlreadyExists => write!(f, ".writ/ already exists"),
             WritError::Io(e) => write!(f, "I/O error: {e}"),

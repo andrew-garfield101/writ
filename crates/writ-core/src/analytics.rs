@@ -260,6 +260,8 @@ mod tests {
             allow_removals: Vec::new(),
             override_context: Vec::new(),
             attributed_by: None,
+            origin: None,
+            converged_from: None,
         }
     }
 

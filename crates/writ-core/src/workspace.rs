@@ -36,6 +36,35 @@ pub struct WorkspaceConfig {
     pub ancestor_seal: Option<String>,
     /// Name of the workspace this was created from.
     pub created_from: String,
+    /// Finding 267: `Some("git-worktree")` for the state of a linked git
+    /// worktree (see [`WorkspaceConfig::is_git_worktree`]); None for a
+    /// `writ workspace` directory. `path` is then the worktree's top.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// The branch the worktree had checked out at first contact; None when
+    /// detached or not a worktree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// The worktree's git HEAD commit at first contact.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_commit: Option<String>,
+}
+
+/// `kind` of a linked git worktree's workspace.
+pub const KIND_GIT_WORKTREE: &str = "git-worktree";
+
+impl WorkspaceConfig {
+    /// True for the state of a linked git worktree.
+    pub fn is_git_worktree(&self) -> bool {
+        self.kind.as_deref() == Some(KIND_GIT_WORKTREE)
+    }
+
+    /// Read `<writ_dir>/workspaces/<name>/config.toml`; None when absent or
+    /// unreadable.
+    pub fn load(writ_dir: &std::path::Path, name: &str) -> Option<Self> {
+        let p = writ_dir.join("workspaces").join(name).join("config.toml");
+        toml::from_str(&std::fs::read_to_string(p).ok()?).ok()
+    }
 }
 
 /// Content of the `.writ-workspace` pointer file in parallel workspace directories.
@@ -165,6 +194,9 @@ mod tests {
             path: "/home/user/ws-auth".to_string(),
             ancestor_seal: Some("seal-abc123".to_string()),
             created_from: "main".to_string(),
+            kind: None,
+            branch: None,
+            base_commit: None,
         };
         let toml_str = toml::to_string_pretty(&config).unwrap();
         let loaded: WorkspaceConfig = toml::from_str(&toml_str).unwrap();

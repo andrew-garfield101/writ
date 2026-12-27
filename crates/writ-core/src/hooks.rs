@@ -1093,7 +1093,7 @@ pub fn hook_generic(root: &Path) -> WritResult<HookResult> {
     let mut created = Vec::new();
     let mut updated = Vec::new();
 
-    let writ_dir = root.join(".writ");
+    let writ_dir = crate::locate::store_dir(root);
     let instructions_path = writ_dir.join("AGENT_INSTRUCTIONS.md");
     let content = agent_instructions_content();
 
@@ -1263,7 +1263,7 @@ pub fn unhook_codex(root: &Path) -> WritResult<UninstallHookResult> {
 pub fn unhook_generic(root: &Path) -> WritResult<UninstallHookResult> {
     let mut removed = Vec::new();
 
-    let instructions_path = root.join(".writ").join("AGENT_INSTRUCTIONS.md");
+    let instructions_path = crate::locate::store_dir(root).join("AGENT_INSTRUCTIONS.md");
     if instructions_path.exists() {
         fs::remove_file(&instructions_path)?;
         removed.push(".writ/AGENT_INSTRUCTIONS.md".to_string());

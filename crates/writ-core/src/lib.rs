@@ -32,6 +32,7 @@ pub mod hooks;
 pub mod ignore;
 pub mod index;
 pub mod keystore;
+pub mod locate;
 pub mod lock;
 pub mod migrate;
 pub mod object;

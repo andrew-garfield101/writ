@@ -171,9 +171,13 @@ pub struct HookOutcome {
 /// `.writ/hooks.log` when a `.writ` directory can be found.
 pub fn run(cwd: &Path, stdin: &str) -> HookOutcome {
     let started = Instant::now();
-    let Some(writ_dir) = find_writ_dir(cwd) else {
+    // Findings 267, 268: the CLI's discovery rule. In a linked git worktree
+    // the store is the main checkout's and paths are the worktree's.
+    let Ok(loc) = crate::locate::discover(cwd) else {
         return HookOutcome::default();
     };
+    let writ_dir = loc.writ_dir.clone();
+    HOOK_ROOT.with(|r| *r.borrow_mut() = Some(loc.root.clone()));
     let mut log = HookLog::new(&writ_dir, started);
     let input: HookInput = match serde_json::from_str(stdin.trim()) {
         Ok(v) => v,
@@ -223,10 +227,19 @@ pub fn run(cwd: &Path, stdin: &str) -> HookOutcome {
     out
 }
 
-fn find_writ_dir(cwd: &Path) -> Option<PathBuf> {
-    cwd.ancestors()
-        .map(|d| d.join(".writ"))
-        .find(|d| d.is_dir())
+thread_local! {
+    /// The checkout top of this firing (a linked worktree's own top), set
+    /// by [`run`]. The store is not always its parent (finding 267).
+    static HOOK_ROOT: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The checkout top this firing's paths are relative to: the discovered
+/// root, else the store's parent (a caller that did not come through
+/// [`run`]).
+fn hook_root(writ_dir: &Path) -> PathBuf {
+    HOOK_ROOT
+        .with(|r| r.borrow().clone())
+        .unwrap_or_else(|| writ_dir.parent().unwrap_or(writ_dir).to_path_buf())
 }
 
 // ---------------------------------------------------------------------------
@@ -369,7 +382,7 @@ fn custom_agent_type(writ_dir: &Path, input: &HookInput) -> Option<String> {
     if !safe || BUILTIN_AGENT_TYPES.contains(&ty) {
         return None;
     }
-    let root = writ_dir.parent()?;
+    let root = &hook_root(writ_dir);
     root.join(".claude")
         .join("agents")
         .join(format!("{ty}.md"))
@@ -525,7 +538,7 @@ fn post_tool_use(writ_dir: &Path, input: &HookInput, log: &HookLog) -> WritResul
         );
         return Ok(None);
     };
-    let root = writ_dir.parent().unwrap_or(writ_dir).to_path_buf();
+    let root = hook_root(writ_dir);
     let Some(rel) = relative_path(&root, input.cwd.as_deref(), &abs) else {
         log.write(
             json!({"event": "PostToolUse", "tool": tool, "path": abs, "outcome": "skipped",
@@ -560,7 +573,7 @@ fn seal_for(
     by_text: &[String],
     log: &HookLog,
 ) -> WritResult<Option<String>> {
-    let root = writ_dir.parent().unwrap_or(writ_dir).to_path_buf();
+    let root = hook_root(writ_dir);
     // Finding 263: a path git ignores, or one inside a nested repository (a
     // worktree, an embedded repo), is never this repository's to seal; it
     // is skipped with its reason before any spec is chosen, so a firing
@@ -834,7 +847,7 @@ fn own_all_windows(writ_dir: &Path, agent: &str) -> Vec<BashWindow> {
 /// Open the repository for a hook with a bounded lock wait and the
 /// ruling 181 checks on.
 fn open_checked(root: &Path, wait: std::time::Duration) -> WritResult<Repository> {
-    let mut r = Repository::open_bounded(root, wait)?;
+    let mut r = Repository::open_at(&crate::locate::discover(root)?, wait)?;
     r.enable_survival_checks();
     Ok(r)
 }
@@ -1236,7 +1249,7 @@ fn bash_pre(writ_dir: &Path, input: &HookInput, log: &HookLog) -> WritResult<()>
         );
         return Ok(());
     };
-    let root = writ_dir.parent().unwrap_or(writ_dir).to_path_buf();
+    let root = hook_root(writ_dir);
     let who = identity_for(writ_dir, input);
     close_late(writ_dir, input, &who, LATE_PRE, Some(&id), log)?;
     let t = Instant::now();
@@ -1541,7 +1554,7 @@ fn recently_closed(mtime_ns: Option<i128>, others: &[BashWindow]) -> Vec<String>
 /// be opened. Seals are read newest first and only for the agent's open
 /// specs.
 fn scope_evidence(root: &Path, agent: &str, rel: &str) -> bool {
-    let Ok(repo) = Repository::open(root) else {
+    let Ok(repo) = Repository::discover(root) else {
         return false;
     };
     let Ok(specs) = repo.list_specs() else {
@@ -1899,7 +1912,7 @@ fn close_late(
     skip: Option<&str>,
     log: &HookLog,
 ) -> WritResult<()> {
-    let root = writ_dir.parent().unwrap_or(writ_dir).to_path_buf();
+    let root = hook_root(writ_dir);
     for (path, w) in own_windows(writ_dir, &who.id) {
         if Some(w.tool_use_id.as_str()) == skip {
             continue;
@@ -1921,7 +1934,7 @@ fn close_late(
 /// this identity's (ruling 160). The unsealed window it logs is an upper
 /// bound: from the Pre snapshot to the seal ("at most").
 fn bash_post(writ_dir: &Path, input: &HookInput, log: &HookLog) -> WritResult<Option<String>> {
-    let root = writ_dir.parent().unwrap_or(writ_dir).to_path_buf();
+    let root = hook_root(writ_dir);
     let who = identity_for(writ_dir, input);
     let Some(id) = tool_use_id(input) else {
         log.write(
@@ -1983,7 +1996,7 @@ fn bash_post(writ_dir: &Path, input: &HookInput, log: &HookLog) -> WritResult<Op
 /// The identities that could have made the current content of `rel`, when
 /// the hook recorded it as ambiguous and the content has not changed since.
 pub fn ambiguous_candidates(writ_dir: &Path, rel: &str) -> Option<Vec<String>> {
-    let root = writ_dir.parent().unwrap_or(writ_dir);
+    let root = &hook_root(writ_dir);
     let (hash, who) = load_ambiguous(writ_dir).paths.get(rel).cloned()?;
     (content_hash(&root.join(rel)) == hash).then_some(who)
 }
@@ -2533,7 +2546,7 @@ impl Told {
 /// edit, a lock timeout). Exactly those paths; nothing printed (a Stop
 /// hook's output can keep the agent running).
 fn sweep(writ_dir: &Path, input: &HookInput, log: &HookLog) -> WritResult<()> {
-    let root = writ_dir.parent().unwrap_or(writ_dir).to_path_buf();
+    let root = hook_root(writ_dir);
     let who = identity_for(writ_dir, input);
     // Ruling 155 (3): Bash calls whose Post never came. Same attribution as
     // the Post; nothing printed.
@@ -2581,7 +2594,7 @@ fn session_end(writ_dir: &Path, input: &HookInput, raw: &str, log: &HookLog) -> 
     let Some(session) = input.session_id.as_deref().filter(|s| !s.is_empty()) else {
         return Ok(());
     };
-    let root = writ_dir.parent().unwrap_or(writ_dir).to_path_buf();
+    let root = hook_root(writ_dir);
     let repo = open_checked(&root, SESSION_END_LOCK_WAIT)?;
     // Open Bash windows of this session are over with it.
     if let Ok(rd) = fs::read_dir(writ_dir.join(BASH_DIR)) {

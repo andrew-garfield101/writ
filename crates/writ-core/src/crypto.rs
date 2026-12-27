@@ -30,6 +30,16 @@ struct CanonicalSeal<'a> {
     summary: &'a str,
     warnings: &'a Vec<String>,
     parent_seal_hash: &'a Option<String>,
+    /// Finding 267 and sprint 12 item 2: signed, and left out when absent so
+    /// every earlier seal's canonical bytes (and hashes) are unchanged.
+    #[serde(skip_serializing_if = "is_none_ref")]
+    origin: &'a Option<crate::seal::SealOrigin>,
+    #[serde(skip_serializing_if = "is_none_ref")]
+    converged_from: &'a Option<crate::seal::ConvergedFrom>,
+}
+
+fn is_none_ref<T>(o: &&Option<T>) -> bool {
+    o.is_none()
 }
 
 /// Produce the canonical byte representation of a seal's content fields.
@@ -51,6 +61,8 @@ pub fn canonical_bytes(seal: &Seal) -> Vec<u8> {
         summary: &seal.summary,
         warnings: &seal.warnings,
         parent_seal_hash: &seal.parent_seal_hash,
+        origin: &seal.origin,
+        converged_from: &seal.converged_from,
     };
     // serde_json with sorted keys via BTreeMap isn't needed here because
     // struct field order is deterministic in serde — fields serialize in
@@ -249,6 +261,58 @@ mod tests {
     }
 
     // --- Canonical serialization ---
+
+    /// Finding 267 (ruling 4): a seal with no `origin` and no
+    /// `converged_from` has exactly the canonical bytes of the 0.4.7 form
+    /// (the eleven fields, in order), so every earlier seal's content hash,
+    /// chain hash and signature are unchanged; a worktree seal's origin is
+    /// signed (it changes the content hash).
+    #[test]
+    fn f267_old_seals_hash_as_before_and_origin_is_signed() {
+        #[derive(Serialize)]
+        struct Old047<'a> {
+            parent: &'a Option<String>,
+            timestamp: &'a chrono::DateTime<chrono::Utc>,
+            tree: &'a str,
+            agent: &'a crate::seal::AgentIdentity,
+            spec_id: &'a Option<String>,
+            status: &'a crate::seal::TaskStatus,
+            changes: &'a Vec<crate::seal::FileChange>,
+            verification: &'a crate::seal::Verification,
+            summary: &'a str,
+            warnings: &'a Vec<String>,
+            parent_seal_hash: &'a Option<String>,
+        }
+        let seal = test_seal(Some("p".into()), Some("h".into()));
+        let old = serde_json::to_vec(&Old047 {
+            parent: &seal.parent,
+            timestamp: &seal.timestamp,
+            tree: &seal.tree,
+            agent: &seal.agent,
+            spec_id: &seal.spec_id,
+            status: &seal.status,
+            changes: &seal.changes,
+            verification: &seal.verification,
+            summary: &seal.summary,
+            warnings: &seal.warnings,
+            parent_seal_hash: &seal.parent_seal_hash,
+        })
+        .unwrap();
+        assert_eq!(canonical_bytes(&seal), old);
+
+        let mut wt = seal.clone();
+        wt.origin = Some(crate::seal::SealOrigin {
+            worktree: "wt-one".into(),
+            branch: Some("feat-x".into()),
+            head_commit: "a".repeat(40),
+        });
+        let bytes = String::from_utf8(canonical_bytes(&wt)).unwrap();
+        assert!(
+            bytes.contains("\"origin\"") && bytes.contains("feat-x"),
+            "{bytes}"
+        );
+        assert_ne!(compute_content_hash(&wt), compute_content_hash(&seal));
+    }
 
     #[test]
     fn test_canonical_bytes_deterministic() {

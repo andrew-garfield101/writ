@@ -118,7 +118,7 @@ impl EnvironmentScan {
             scan_git(root);
 
         // Writ state
-        let writ_dir = root.join(".writ");
+        let writ_dir = crate::locate::store_dir(root);
         let writ_already_initialized = writ_dir.exists();
         let writ_has_legacy_settings = writ_dir.join("settings.json").exists();
         let writ_has_toml_config = writ_dir.join("config.toml").exists();
@@ -224,7 +224,7 @@ pub fn detect_user_name() -> DetectedUserName {
 
 /// Resolve the path to `~/.writ/config`.
 fn global_writ_config_path() -> Option<PathBuf> {
-    dirs::home_dir().map(|home| home.join(".writ").join("config"))
+    dirs::home_dir().map(|home| crate::locate::store_dir(&home).join("config"))
 }
 
 /// Scan git state without modifying anything.

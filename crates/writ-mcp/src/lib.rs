@@ -334,7 +334,7 @@ impl WritMcpServer {
         // per-process suffix so concurrent MCP servers stay distinct.
         // A CLAUDECODE-only session resolves to the ID persisted in the
         // project's .writ (finding 51), the same one the CLI uses.
-        let writ_dir = std::path::Path::new(&project_dir).join(".writ");
+        let writ_dir = writ_core::locate::store_for(std::path::Path::new(&project_dir));
         let resolved = writ_core::agent::resolve_agent_id_in(
             None,
             None,

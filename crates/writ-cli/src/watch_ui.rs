@@ -325,7 +325,7 @@ pub fn cmd_watch_daemon(
     _max_retries: u32,
     log_file: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let writ_dir = cwd.join(".writ");
+    let writ_dir = writ_core::locate::store_for(&cwd);
 
     // Check for existing daemon using platform primitives.
     if let Some(status) = platform::check_daemon(&writ_dir)? {
@@ -376,7 +376,7 @@ pub fn cmd_watch_daemon(
 
 /// Stop a running watch daemon.
 pub fn cmd_watch_stop(cwd: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    let writ_dir = cwd.join(".writ");
+    let writ_dir = writ_core::locate::store_for(&cwd);
 
     match platform::stop_daemon(&writ_dir) {
         Ok(pid) => {
@@ -406,7 +406,7 @@ pub fn cmd_watch_stop(cwd: &Path) -> Result<(), Box<dyn std::error::Error>> {
 
 /// Show the status of a running watch daemon.
 pub fn cmd_watch_status(cwd: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    let writ_dir = cwd.join(".writ");
+    let writ_dir = writ_core::locate::store_for(&cwd);
     let log_file = writ_dir.join("watch.log");
 
     match platform::check_daemon(&writ_dir)? {

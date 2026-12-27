@@ -2090,7 +2090,7 @@ fn killed_hook_finding(k: crate::hook_log::KilledFiring, gone: bool) -> DoctorFi
 fn check_version_skew(root: &Path) -> Vec<DoctorFinding> {
     let mut out = Vec::new();
     // Ruling 183: the fixture switch is never quiet in a real repository.
-    if !crate::repo::foreign_line_check_configured(&root.join(".writ")) {
+    if !crate::repo::foreign_line_check_configured(&crate::locate::store_for(root)) {
         let mut f = DoctorFinding::new(
             CHECK_SEAL_CHECK_DISABLED,
             Severity::Yellow,

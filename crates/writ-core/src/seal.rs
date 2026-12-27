@@ -151,6 +151,47 @@ pub struct Seal {
     /// Absent for a seal decided by a single window, or any other seal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attributed_by: Option<String>,
+    /// Finding 267: where a seal made in a linked git worktree came from.
+    /// Signed (in the canonical bytes); absent on every other seal, so
+    /// seals made before 0.4.8 hash and verify as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<SealOrigin>,
+    /// Sprint 12 item 2: what a converge seal folded in from a worktree.
+    /// Signed; absent on every other seal. Filled by the worktree fold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub converged_from: Option<ConvergedFrom>,
+}
+
+/// Finding 267: the linked git worktree a seal was made in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SealOrigin {
+    /// Git's worktree id (the basename of `<common dir>/worktrees/<id>`).
+    pub worktree: String,
+    /// The branch checked out there; None when detached.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// The worktree's git HEAD commit at seal time (full sha).
+    pub head_commit: String,
+}
+
+/// Sprint 12 item 2 (agreed with the fold's owner): the inputs of a converge
+/// seal that folded a worktree's sealed state into the main checkout.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConvergedFrom {
+    /// Git's worktree id.
+    pub worktree: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// The merge base the fold used.
+    pub base_commit: String,
+    /// The worktree's last seal folded in.
+    pub right_seal: String,
+    /// Main's HEAD seal at the fold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_seal: Option<String>,
+    /// Resolutions the fold made (empty in slice 1).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resolutions: Vec<serde_json::Value>,
 }
 
 /// [`Seal::attributed_by`] for a path the command text decided (ruling 189).
@@ -373,6 +414,8 @@ impl Seal {
             allow_removals: Vec::new(),
             override_context: Vec::new(),
             attributed_by: None,
+            origin: None,
+            converged_from: None,
         };
 
         // Compute the seal's ID from its content

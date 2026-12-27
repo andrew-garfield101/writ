@@ -513,7 +513,7 @@ pub fn is_valid_commit_strategy(s: &str) -> bool {
 impl GlobalConfig {
     /// Path to the global config directory: `~/.writ/`.
     pub fn global_dir() -> Option<PathBuf> {
-        dirs::home_dir().map(|h| h.join(".writ"))
+        dirs::home_dir().map(|h| crate::locate::store_dir(&h))
     }
 
     /// Load global config from `~/.writ/config`. Returns defaults if missing.

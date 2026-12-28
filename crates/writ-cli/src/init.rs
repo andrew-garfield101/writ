@@ -351,6 +351,7 @@ pub fn plan_init(opts: &InitOptions) -> Result<InitPlan, Box<dyn std::error::Err
         seal: None,
         store: None,
         worktree: None,
+        notes: None,
     };
 
     // Summary and confirmation (I.10)

@@ -882,11 +882,13 @@ pub fn open_refusal_report(err: &WritError) -> Option<DoctorReport> {
     if !msg.contains("this repository uses writ schema v") {
         return None;
     }
+    // Finding 307: the installer that owns this writ, not always brew.
+    let up = running_upgrade_advice();
     let finding = DoctorFinding::new(
         CHECK_VERSION_SKEW,
         Severity::Red,
-        msg,
-        "brew upgrade writ",
+        format!("{msg}; {}", up.text),
+        up.fix_command.unwrap_or_default(),
         Vec::new(),
     )
     .for_human("it upgrades the writ install on this machine, outside the repository");
@@ -2260,7 +2262,8 @@ fn managed_text_skew(generated_by: Option<&str>, paths: Vec<String>) -> DoctorFi
             Severity::Yellow,
             format!(
                 "writ-managed hooks and agent instructions were written by writ {g}, newer than this writ ({ours}); \
-                 upgrade writ to {g} or later, the way you installed it. `writ init -y` here would rewrite them for {ours}"
+                 upgrade writ to {g} or later ({}). `writ init -y` here would rewrite them for {ours}",
+                running_upgrade_advice().text
             ),
             "",
             paths,
@@ -2294,6 +2297,91 @@ fn managed_text_skew(generated_by: Option<&str>, paths: Vec<String>) -> DoctorFi
             "writ init -y",
             paths,
         ),
+    }
+}
+
+#[cfg(test)]
+mod upgrade_advice_307_tests {
+    use super::*;
+    use std::fs;
+
+    /// An executable `writ` at `dir`, plus `extra` files beside it.
+    fn writ_at(dir: &Path, extra: &[&str]) -> std::path::PathBuf {
+        fs::create_dir_all(dir).unwrap();
+        let w = dir.join("writ");
+        fs::write(&w, "").unwrap();
+        for e in extra {
+            fs::write(dir.join(e), "").unwrap();
+        }
+        w
+    }
+
+    /// Each installer, told apart by where the binary lives, names its own
+    /// upgrade; none says `brew upgrade writ` unless it is Homebrew's.
+    #[test]
+    fn f307_the_upgrade_line_names_the_installer_that_owns_the_binary() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        let cases: Vec<(std::path::PathBuf, Option<String>, &str)> = vec![
+            (
+                writ_at(&d.path().join("opt/homebrew/Cellar/writ/0.4.8/bin"), &[]),
+                Some("brew upgrade writ".into()),
+                "brew upgrade writ",
+            ),
+            (
+                writ_at(&home.join(".local/pipx/venvs/writ-vcs/bin"), &["python"]),
+                Some("pipx upgrade writ-vcs".into()),
+                "pipx upgrade writ-vcs",
+            ),
+            (
+                writ_at(
+                    &home.join(".local/share/uv/tools/writ-vcs/bin"),
+                    &["python"],
+                ),
+                Some("uv tool upgrade writ-vcs".into()),
+                "uv tool upgrade writ-vcs",
+            ),
+            {
+                let venv = d.path().join("proj/.venv/bin");
+                let w = writ_at(&venv, &["python3"]);
+                let py = venv.join("python3").display().to_string();
+                (
+                    w,
+                    Some(format!("{py} -m pip install -U writ-vcs")),
+                    "pip install -U writ-vcs",
+                )
+            },
+            (
+                writ_at(&home.join(".cargo/bin"), &[]),
+                None,
+                "rebuild it from your writ clone: cargo install --path crates/writ-cli",
+            ),
+            (
+                writ_at(&d.path().join("somewhere/bin"), &[]),
+                None,
+                "upgrade writ with the tool that installed it",
+            ),
+        ];
+        for (path, fix, text) in cases {
+            let a = upgrade_advice(&path, Some(&home));
+            // A pipx or uv venv holds a python too: never read as pip.
+            if fix
+                .as_deref()
+                .is_some_and(|f| f.starts_with("pipx") || f.starts_with("uv "))
+            {
+                assert!(
+                    !a.text.contains("pip install"),
+                    "{}: {:?}",
+                    path.display(),
+                    a.text
+                );
+            }
+            assert_eq!(a.fix_command, fix, "{}", path.display());
+            assert!(a.text.contains(text), "{}: {:?}", path.display(), a.text);
+            if !path.to_string_lossy().contains("/Cellar/") {
+                assert!(!a.text.contains("brew"), "{}: {:?}", path.display(), a.text);
+            }
+        }
     }
 }
 
@@ -2353,6 +2441,12 @@ pub enum InstallKind {
     Homebrew,
     /// `~/.cargo/bin`: `cargo uninstall writ`.
     Cargo,
+    /// A pipx venv (`.../pipx/venvs/writ-vcs/bin`): `pipx` owns it
+    /// (finding 307).
+    Pipx,
+    /// A uv tool venv (`.../uv/tools/writ-vcs/bin`): `uv tool` owns it
+    /// (finding 307).
+    UvTool,
     /// A Python environment's `bin/` (the `writ-vcs` wheel); holds that
     /// environment's interpreter.
     Pip { python: std::path::PathBuf },
@@ -2410,6 +2504,15 @@ pub fn install_kind(path: &Path, home: Option<&Path>) -> InstallKind {
             return InstallKind::Cargo;
         }
     }
+    // Finding 307: a pipx or uv tool venv has its own python too; the tool
+    // that made the venv owns it, so these come before the pip rule. The
+    // resolved path decides (`~/.local/bin/writ` is a symlink into it).
+    if real_s.contains("/pipx/venvs/") {
+        return InstallKind::Pipx;
+    }
+    if real_s.contains("/uv/tools/") {
+        return InstallKind::UvTool;
+    }
     if let Some(dir) = path.parent() {
         for py in ["python", "python3"] {
             let python = dir.join(py);
@@ -2421,12 +2524,65 @@ pub fn install_kind(path: &Path, home: Option<&Path>) -> InstallKind {
     InstallKind::Unmanaged
 }
 
+/// Finding 307: how a person upgrades the writ at `path`: the pasteable
+/// command when its installer is known from where the binary lives (no
+/// network), and the sentence doctor prints either way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpgradeAdvice {
+    pub fix_command: Option<String>,
+    pub text: String,
+}
+
+pub fn upgrade_advice(path: &Path, home: Option<&Path>) -> UpgradeAdvice {
+    let cmd = |c: String| UpgradeAdvice {
+        text: format!("upgrade it with `{c}`"),
+        fix_command: Some(c),
+    };
+    match install_kind(path, home) {
+        InstallKind::Homebrew => cmd("brew upgrade writ".to_string()),
+        InstallKind::Pipx => cmd("pipx upgrade writ-vcs".to_string()),
+        InstallKind::UvTool => cmd("uv tool upgrade writ-vcs".to_string()),
+        InstallKind::Pip { python } => UpgradeAdvice {
+            fix_command: Some(format!(
+                "{} -m pip install -U writ-vcs",
+                shell_quote(&python.display().to_string())
+            )),
+            text: format!(
+                "upgrade it with `pip install -U writ-vcs` in its environment ({})",
+                python.display()
+            ),
+        },
+        InstallKind::Cargo => UpgradeAdvice {
+            fix_command: None,
+            text: "rebuild it from your writ clone: cargo install --path crates/writ-cli"
+                .to_string(),
+        },
+        InstallKind::Unmanaged => UpgradeAdvice {
+            fix_command: None,
+            text: "upgrade writ with the tool that installed it".to_string(),
+        },
+    }
+}
+
+/// [`upgrade_advice`] for the writ running now.
+fn running_upgrade_advice() -> UpgradeAdvice {
+    match std::env::current_exe() {
+        Ok(p) => upgrade_advice(&p, dirs::home_dir().as_deref()),
+        Err(_) => UpgradeAdvice {
+            fix_command: None,
+            text: "upgrade writ with the tool that installed it".to_string(),
+        },
+    }
+}
+
 /// The command that removes `install` through its manager, or None when
 /// writ does not know who owns it. Never a raw file deletion.
 fn removal_command(install: &WritInstall) -> Option<String> {
     match &install.kind {
         InstallKind::Homebrew => Some("brew unlink writ".to_string()),
         InstallKind::Cargo => Some("cargo uninstall writ".to_string()),
+        InstallKind::Pipx => Some("pipx uninstall writ-vcs".to_string()),
+        InstallKind::UvTool => Some("uv tool uninstall writ-vcs".to_string()),
         InstallKind::Pip { python } => Some(format!(
             "{} -m pip uninstall -y writ-vcs",
             shell_quote(&python.display().to_string())

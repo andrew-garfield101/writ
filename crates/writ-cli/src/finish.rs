@@ -39,6 +39,15 @@ pub struct CommitOptions {
     /// `--receipt <path>`: also write the full receipt markdown (the PR
     /// description form, `writ handoff --format pr`) here.
     pub receipt: Option<PathBuf>,
+    /// Item 5: write a git note per commit under `refs/notes/writ`
+    /// (`--no-notes` and `[notes] write = false` turn it off).
+    pub notes: bool,
+    /// Item 5: the worktrees this finish folded and skipped, for the last
+    /// commit's note.
+    pub worktrees: writ_core::notes::NoteWorktrees,
+    /// Item 5: the exit status finish will end with (1 when it skipped a
+    /// worktree), recorded in each note.
+    pub exit: i32,
 }
 
 /// One commit: the specs it closes, its message, and what it stages.
@@ -55,6 +64,8 @@ pub struct Committed {
     /// The receipt in this commit's body; None when it could not be built
     /// (reported on stderr; the commit is made without it).
     pub receipt: Option<writ_core::receipt::Receipt>,
+    /// Item 5: a git note was written on this commit.
+    pub note: bool,
 }
 
 /// The check command for this project: `[workflow] finish_check` when set
@@ -214,12 +225,65 @@ pub fn commit_specs(
             message,
             spec_ids: ids,
             receipt,
+            note: false,
         });
     }
     if let Some(path) = &opts.receipt {
         write_receipt_file(path, &made)?;
     }
+    if opts.notes {
+        write_notes(repo, git, &mut made, &survival, opts);
+    }
     Ok(made)
+}
+
+/// Item 5 (ruling (ii), Djo's wording): when a note was written and the
+/// repository has a remote, the one line saying how to push the notes.
+pub fn notes_push_line(git: &Git2Ops, made: &[Committed]) -> Option<String> {
+    if !made.iter().any(|c| c.note) {
+        return None;
+    }
+    let remote = git.notes_remote()?;
+    Some(format!(
+        "notes: refs/notes/writ written; push them with `git push {remote} refs/notes/writ`"
+    ))
+}
+
+/// Item 5: one note per commit made, the worktree part on the last. A note
+/// that cannot be built or written is one warning line; finish goes on.
+fn write_notes(
+    repo: &Repository,
+    git: &Git2Ops,
+    made: &mut [Committed],
+    survival: &writ_core::receipt::SurvivalLine,
+    opts: &CommitOptions,
+) {
+    use writ_core::notes::{build_note, NoteInput, NoteWorktrees, NOTES_REF};
+    let none = NoteWorktrees::default();
+    let n = made.len();
+    for (i, c) in made.iter_mut().enumerate() {
+        let input = NoteInput {
+            commit: &c.hash,
+            spec_ids: &c.spec_ids,
+            survival,
+            exit: opts.exit,
+            worktrees: if i + 1 == n { &opts.worktrees } else { &none },
+        };
+        let result = build_note(repo, &input)
+            .map_err(|e| e.to_string())
+            .and_then(|note| {
+                git.add_note(NOTES_REF, &c.hash, &note)
+                    .map_err(|e| e.to_string())
+            });
+        c.note = result.is_ok();
+        if let Err(e) = result {
+            eprintln!(
+                "{} could not write writ's note for {} under {NOTES_REF} ({e}); the commit is unaffected",
+                "warning:".yellow().bold(),
+                &c.hash[..c.hash.len().min(8)]
+            );
+        }
+    }
 }
 
 /// The survival tier before finish (0.4.1): every line the committing
@@ -749,6 +813,24 @@ impl WorktreeFolds {
                 "·".dimmed(),
                 c.id
             );
+        }
+    }
+
+    /// Item 5: the worktree part of the last commit's note: each converge
+    /// seal's `converged_from` and each skip's reason word.
+    pub fn note_worktrees(&self, repo: &Repository) -> writ_core::notes::NoteWorktrees {
+        writ_core::notes::NoteWorktrees {
+            converged: self
+                .converged
+                .iter()
+                .filter(|c| !c.seal.is_empty())
+                .filter_map(|c| writ_core::notes::converged_entry(repo, &c.seal))
+                .collect(),
+            skipped: self
+                .skipped
+                .iter()
+                .map(|s| (s.id.clone(), s.word.to_string()))
+                .collect(),
         }
     }
 

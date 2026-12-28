@@ -505,6 +505,11 @@ enum Commands {
         /// Skip workspace cleanup entirely after committing.
         #[arg(long, conflicts_with = "cleanup")]
         no_cleanup: bool,
+
+        /// Write no git note under refs/notes/writ for the commits this
+        /// finish makes (`[notes] write = false` turns notes off for good).
+        #[arg(long)]
+        no_notes: bool,
     },
 
     /// Restore working directory to a specific seal's state.
@@ -1724,6 +1729,7 @@ fn main() {
             force,
             accept_removals,
             receipt,
+            no_notes,
         } => {
             // Finding 206: the hook does not ask about writ's own writes.
             let _own = writ_core::own_writes::begin("finish");
@@ -1756,6 +1762,7 @@ fn main() {
                         no_check,
                         force,
                         receipt,
+                        no_notes,
                     },
                     &strategy,
                 )
@@ -5548,6 +5555,7 @@ fn cmd_status_watch(
                     no_check: false,
                     force: false,
                     receipt: None,
+                    no_notes: false,
                 },
                 "single",
             )?;
@@ -5603,6 +5611,7 @@ struct FinishOpts {
     no_check: bool,
     force: bool,
     receipt: Option<PathBuf>,
+    no_notes: bool,
 }
 
 fn cmd_finish(
@@ -5624,6 +5633,7 @@ fn cmd_finish(
         no_check,
         force,
         receipt,
+        no_notes,
     } = opts;
 
     let mut repo = Repository::open_from_dir(cwd)?;
@@ -6010,6 +6020,9 @@ fn cmd_finish(
         check: finish::resolve_check(&repo, no_check),
         force,
         receipt,
+        notes: !no_notes && writ_core::notes::notes_enabled(repo.writ_dir()),
+        worktrees: folds.note_worktrees(&repo),
+        exit: if folds.skipped.is_empty() { 0 } else { 1 },
     };
     let committable_specs: Vec<Spec> = committable.iter().map(|s| (*s).clone()).collect();
     let made = finish::commit_specs(
@@ -6173,6 +6186,9 @@ fn cmd_finish(
     }
 
     println!();
+    if let Some(line) = finish::notes_push_line(&git, &made) {
+        println!("{line}");
+    }
     println!("  {} Run `git push` when ready.", "→".dimmed());
 
     // Ruling (CC): a skipped worktree is never a silent half success.
@@ -6756,6 +6772,9 @@ fn cmd_finish_accept(
         check: finish::resolve_check(&repo, no_check),
         force,
         receipt: None,
+        notes: writ_core::notes::notes_enabled(repo.writ_dir()),
+        worktrees: Default::default(),
+        exit: 0,
     };
     let plan = repo.finish_plan(&proposal.spec_ids)?;
     print_finish_left_out(repo.root(), &plan, false);
@@ -6793,6 +6812,9 @@ fn cmd_finish_accept(
         proposal.spec_ids.len()
     );
     println!();
+    if let Some(line) = finish::notes_push_line(&git, &made) {
+        println!("{line}");
+    }
     println!("  {} Run `git push` when ready.", "→".dimmed());
 
     Ok(())
@@ -6909,6 +6931,9 @@ fn cmd_finish_auto(
         check: finish::resolve_check(&repo, no_check),
         force,
         receipt: None,
+        notes: writ_core::notes::notes_enabled(repo.writ_dir()),
+        worktrees: Default::default(),
+        exit: 0,
     };
     let mut total_committed = 0;
 

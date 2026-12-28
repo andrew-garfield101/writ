@@ -116,6 +116,21 @@ class Project:
             subprocess.run(["sh", "-c", c], cwd=wt, env=self.env(claude=True),
                            input=json.dumps(payload), capture_output=True, text=True)
 
+    def hook_stop(self, wt: Path) -> None:
+        """The session's turn ends: every Stop hook runs, cwd = the worktree,
+        as Claude Code fires it when the agent stops (slice 3 liveness reads
+        it: a worktree whose newest record for this session has no Stop,
+        SubagentStop or SessionEnd after it is live)."""
+        settings = json.loads((wt / ".claude/settings.json").read_text())
+        cmds = [h["command"] for e in settings["hooks"].get("Stop", [])
+                for h in e["hooks"] if "writ" in h["command"]]
+        payload = {"session_id": SESSION, "transcript_path": str(self.home / "t.jsonl"),
+                   "cwd": str(wt), "hook_event_name": "Stop", "stop_hook_active": False,
+                   "permission_mode": "bypassPermissions"}
+        for c in cmds:
+            subprocess.run(["sh", "-c", c], cwd=wt, env=self.env(claude=True),
+                           input=json.dumps(payload), capture_output=True, text=True)
+
     def supports_worktrees(self, wt: Path) -> tuple[bool, str]:
         rc, out = self.writ(wt, "status")
         return rc == 0, (out.strip().splitlines() or [""])[0]
@@ -139,10 +154,12 @@ def xfail_without_support(request, p: Project, wt: Path) -> None:
 
 
 def seal_and_done(p: Project, wt: Path, agent: str, spec: str, rel: str, text: str,
-                  by_hook: bool) -> None:
+                  by_hook: bool, stop: bool = True) -> None:
     p.writ(wt, "spec", "add", spec, "--id", spec, "--claim", agent=agent)
     if by_hook:
         p.hook_edit(wt, rel, text)
+        if stop:
+            p.hook_stop(wt)
     else:
         (wt / rel).write_text(text)
         p.writ(wt, "seal", "-s", f"{spec} edit", "--spec", spec, "--paths", rel, agent=agent)
@@ -186,10 +203,10 @@ def test_an_agent_edit_in_the_worktree_is_sealed_by_the_hook(project, request):
 
 
 @pytest.mark.parametrize("project", BINS, indirect=True)
-@pytest.mark.xfail(strict=True, reason="301/302: status has no Worktrees block yet (Amis, sprint 12)")
-def test_status_in_main_shows_the_worktrees_block(project):
+def test_status_in_main_shows_the_worktrees_block(project, request):
     p = project
     wt = p.worktree("feat")
+    xfail_without_support(request, p, wt)
     seal_and_done(p, wt, "feat", "feat", "a.txt", (p.main / "a.txt").read_text() + "feat 11\n",
                   by_hook=False)
     rc, out = p.writ(p.main, "status", "--format", "human")
@@ -243,3 +260,30 @@ def test_a_removed_worktree_still_lands_from_the_store(project, request):
     assert p.git(p.main, "show", "HEAD:b.txt").endswith("gone 11\n"), out
     assert ("  ✓ worktree gone (../gone): its path is gone; committed what it sealed (b.txt); "
             "anything it left unsealed is lost with it") in out, out
+
+
+LIVE_LINE = ("✗ worktree feat (../feat) is live: agent session " + SESSION[:8]
+             + " is still running; finish again after it stops")
+
+
+@pytest.mark.parametrize("project", BINS, indirect=True)
+def test_finish_skips_a_worktree_whose_agent_session_has_not_stopped(project, request):
+    """Slice 3 liveness: the agent's session edited in the worktree and has not
+    stopped, so finish skips the worktree, names the session, commits nothing
+    of it and exits 1; after the session's Stop a second finish commits it."""
+    p = project
+    wt = p.worktree("feat")
+    xfail_without_support(request, p, wt)
+    seal_and_done(p, wt, "feat", "feat", "a.txt", (p.main / "a.txt").read_text() + "feat 11\n",
+                  by_hook=True, stop=False)
+    head = p.git(p.main, "rev-parse", "HEAD")
+    rc, out = p.writ(p.main, "finish", "-y")
+    assert rc == 1, out
+    assert any(l.strip() == LIVE_LINE for l in out.splitlines()), out
+    assert not p.git(p.main, "show", "HEAD:a.txt").endswith("feat 11\n"), out
+    p.hook_stop(wt)
+    rc, out = p.writ(p.main, "finish", "-y")
+    assert rc == 0, out
+    assert p.git(p.main, "rev-parse", "HEAD") != head, out
+    assert p.git(p.main, "show", "HEAD:a.txt").endswith("feat 11\n"), out
+    assert "  ✓ worktree feat (../feat): committed what it sealed (a.txt)" in out, out

@@ -113,6 +113,40 @@ mod git2_impl {
             0o100644
         }
 
+        /// Item 5: the remote a push of the notes goes to: the current
+        /// branch's upstream remote, else the first remote; None when the
+        /// repository has none.
+        pub fn notes_remote(&self) -> Option<String> {
+            let repo = self.repo().ok()?;
+            let upstream = repo
+                .head()
+                .ok()
+                .and_then(|h| h.name().map(str::to_string))
+                .and_then(|name| repo.branch_upstream_remote(&name).ok())
+                .and_then(|b| b.as_str().map(str::to_string));
+            upstream.or_else(|| {
+                repo.remotes()
+                    .ok()?
+                    .iter()
+                    .flatten()
+                    .next()
+                    .map(str::to_string)
+            })
+        }
+
+        /// Item 5: write `note` on `commit` under `notes_ref`, replacing a
+        /// note already there, signed by the identity `git commit` uses.
+        pub fn add_note(&self, notes_ref: &str, commit: &str, note: &str) -> WritResult<()> {
+            let repo = self.repo()?;
+            let oid = git2::Oid::from_str(commit)
+                .map_err(|e| WritError::Other(format!("not a commit id: {e}")))?;
+            let author = Self::signature_for(&repo, "AUTHOR")?;
+            let committer = Self::signature_for(&repo, "COMMITTER")?;
+            repo.note(&author, &committer, Some(notes_ref), oid, note, true)
+                .map_err(|e| WritError::Other(e.message().to_string()))?;
+            Ok(())
+        }
+
         /// Finding 304: the author or committer as `git commit` takes it:
         /// `GIT_<ROLE>_NAME` and `GIT_<ROLE>_EMAIL` from the environment,
         /// each falling back to `user.name` / `user.email` from git config

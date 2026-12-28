@@ -35,6 +35,7 @@ pub mod keystore;
 pub mod locate;
 pub mod lock;
 pub mod migrate;
+pub mod notes;
 pub mod object;
 pub mod own_writes;
 pub mod platform;

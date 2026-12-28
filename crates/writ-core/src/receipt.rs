@@ -75,6 +75,14 @@ pub struct SurvivalLine {
     /// held before the spec), most first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub earlier: Vec<(String, usize)>,
+    /// Item 5: sealed lines a later seal replaced (the git note carries
+    /// it). 0 on a line recorded before 0.4.8.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub superseded: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 /// Seals and signed seals behind a receipt (finding 199).
@@ -108,6 +116,7 @@ impl SurvivalLine {
             seals: None,
             added: Some(report.checked + report.skipped),
             earlier,
+            superseded: report.superseded,
         }
     }
 
@@ -184,6 +193,7 @@ impl SurvivalLine {
             seals: None,
             added: None,
             earlier: Vec::new(),
+            superseded: 0,
         }
     }
 
@@ -197,6 +207,7 @@ impl SurvivalLine {
             seals: None,
             added: None,
             earlier: Vec::new(),
+            superseded: 0,
         }
     }
 
@@ -327,6 +338,20 @@ pub struct Receipt {
     /// off by the fixture switch. 0 prints nothing.
     #[serde(default)]
     pub check_off_seals: usize,
+    /// Finding 309: the finish commit whose record this receipt was rebuilt
+    /// from, when `commit` is an amend of it (same tree, same parent tree).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amended_from: Option<String>,
+}
+
+/// Finding 309: the one line a receipt rebuilt across an amend carries.
+pub fn amended_line(r: &Receipt) -> Option<String> {
+    let (old, new) = (r.amended_from.as_deref()?, r.commit.as_deref()?);
+    Some(format!(
+        "receipt recorded on {}, amended to {}",
+        &old[..old.len().min(8)],
+        &new[..new.len().min(8)]
+    ))
 }
 
 /// Ruling 183: the one line when any seal in range was made with the
@@ -535,6 +560,7 @@ pub fn build(
         refusals,
         survival,
         check_off_seals,
+        amended_from: None,
     })
 }
 
@@ -821,8 +847,14 @@ fn pending_in(repo: &Repository, after: Option<DateTime<Utc>>) -> WritResult<Rec
 pub fn for_commit(repo: &Repository, rev: &str) -> WritResult<Receipt> {
     let commit = git::rev_parse(repo.root(), rev)?;
     let path = record_path(repo.writ_dir(), &commit);
+    let mut amended_from = None;
     let record = match std::fs::read(&path) {
         Ok(bytes) => serde_json::from_slice::<ReceiptRecord>(&bytes)?,
+        Err(_) if amended_record(repo, &commit).is_some() => {
+            let rec = amended_record(repo, &commit).expect("checked");
+            amended_from = Some(rec.commit.clone());
+            rec
+        }
         Err(_) => {
             let specs = repo.list_specs()?;
             let mine: Vec<&Spec> = specs
@@ -854,7 +886,7 @@ pub fn for_commit(repo: &Repository, rev: &str) -> WritResult<Receipt> {
             }
         }
     };
-    build(
+    let mut r = build(
         repo,
         &record.specs,
         record.after,
@@ -862,7 +894,34 @@ pub fn for_commit(repo: &Repository, rev: &str) -> WritResult<Receipt> {
         &Content::Commit(&commit),
         record.survival,
         Some(commit.clone()),
-    )
+    )?;
+    r.amended_from = amended_from;
+    Ok(r)
+}
+
+/// Finding 309: the record of the finish commit `commit` amends: the one
+/// record whose commit has the same tree and the same parent tree (an
+/// amend that changed only the message or identity; matched on the
+/// parent's tree, so two amended finish commits in a row still match, as
+/// `bench/finish_audit.py` does). None when none, or more than one, match.
+fn amended_record(repo: &Repository, commit: &str) -> Option<ReceiptRecord> {
+    let key = git::tree_and_parent_tree(repo.root(), commit)?;
+    let dir = repo.writ_dir().join("receipts");
+    let mut found: Vec<ReceiptRecord> = Vec::new();
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let Ok(bytes) = std::fs::read(entry.path()) else {
+            continue;
+        };
+        let Ok(rec) = serde_json::from_slice::<ReceiptRecord>(&bytes) else {
+            continue;
+        };
+        if rec.commit != commit
+            && git::tree_and_parent_tree(repo.root(), &rec.commit).as_ref() == Some(&key)
+        {
+            found.push(rec);
+        }
+    }
+    (found.len() == 1).then(|| found.remove(0))
 }
 
 // ---------------------------------------------------------------------------
@@ -1077,6 +1136,7 @@ pub fn render_commit(r: &Receipt) -> String {
     tail.push(r.survival.text());
 
     let mut out = vec![format!("writ receipt: {} spec(s)", r.specs.len())];
+    out.extend(amended_line(r));
     // Room for spec lines: total minus header, tail, and a "+N more" line.
     let room = COMMIT_BODY_MAX_LINES.saturating_sub(1 + tail.len());
     let mut shown = 0;
@@ -1112,6 +1172,9 @@ pub fn render_pr(r: &Receipt) -> String {
             .unwrap_or_else(|| "from the first seal".into()),
         r.until.to_rfc3339()
     ));
+    if let Some(line) = amended_line(r) {
+        s.push_str(&format!("{line}.\n\n"));
+    }
     s.push_str(&format!("### Specs ({})\n\n", r.specs.len()));
     if r.specs.is_empty() {
         s.push_str("None.\n");
@@ -1235,6 +1298,15 @@ mod git {
         Ok(Some(bytes))
     }
 
+    /// Finding 309: `(tree, first parent's tree)` of `commit`; None when it
+    /// cannot be read (a pruned commit) or has no parent.
+    pub fn tree_and_parent_tree(root: &Path, commit: &str) -> Option<(String, String)> {
+        let repo = open(root).ok()?;
+        let c = repo.find_commit(git2::Oid::from_str(commit).ok()?).ok()?;
+        let parent = c.parent(0).ok()?;
+        Some((c.tree_id().to_string(), parent.tree_id().to_string()))
+    }
+
     pub fn index_blob(root: &Path, path: &str) -> WritResult<Option<Vec<u8>>> {
         let repo = open(root)?;
         let index = repo.index()?;
@@ -1259,6 +1331,9 @@ mod git {
     }
     pub fn index_blob(_: &Path, _: &str) -> WritResult<Option<Vec<u8>>> {
         Err(WritError::NoGitRepo)
+    }
+    pub fn tree_and_parent_tree(_: &Path, _: &str) -> Option<(String, String)> {
+        None
     }
 }
 
@@ -1306,8 +1381,10 @@ mod tests {
                 seals: None,
                 added: None,
                 earlier: Vec::new(),
+                superseded: 0,
             },
             check_off_seals: 0,
+            amended_from: None,
         }
     }
 
@@ -1373,6 +1450,7 @@ mod tests {
                 .into_iter()
                 .map(|(k, n)| (k.to_string(), n))
                 .collect(),
+            superseded: 0,
         };
         assert_eq!(
             line(Some(248), vec![("auto-74cd7ce5-a231e7df", 230)]).text(),

@@ -188,6 +188,25 @@ pub struct ProjectConfig {
     /// Folding git worktrees at finish (sprint 12 item 2 slice 3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<WorktreeFoldConfig>,
+
+    /// The git note finish writes per commit (sprint 12 item 5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<NotesConfig>,
+}
+
+/// `[notes]` in `.writ/config.toml`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NotesConfig {
+    /// Write a note under `refs/notes/writ` for each commit finish makes.
+    /// Default true.
+    #[serde(default = "default_true")]
+    pub write: bool,
+}
+
+impl Default for NotesConfig {
+    fn default() -> Self {
+        Self { write: true }
+    }
 }
 
 /// `[worktree]` in `.writ/config.toml`.
@@ -935,6 +954,7 @@ mod tests {
             seal: None,
             store: None,
             worktree: None,
+            notes: None,
             project: Some(ProjectMeta {
                 name: Some("my-project".into()),
                 initialized: Some(Utc::now()),

@@ -1284,6 +1284,10 @@ pub struct MissingObject {
 /// `materialize_convergence`. Its `shadow_results` are `[path, hash]` pairs.
 pub const PENDING_CONVERGENCE_FILE: &str = "convergence_v3_pending.json";
 
+/// Merges a finish held out of the working tree (finding 311), under
+/// `.writ/`. Written by `materialize_convergence`.
+pub const HELD_MERGES_FILE: &str = "finish_held_merges.json";
+
 /// Every object reachable from the store's roots, with one referencing
 /// location per hash.
 ///
@@ -1329,6 +1333,7 @@ impl LiveObjects {
         }
         live.add_workspace_indexes(writ_dir)?;
         live.add_pending_convergence(writ_dir)?;
+        live.add_held_merges(writ_dir)?;
         Ok(live)
     }
 
@@ -1402,6 +1407,31 @@ impl LiveObjects {
         };
         let pairs: Vec<(String, String)> = serde_json::from_value(results.clone())
             .map_err(|e| unreadable(format!("shadow_results: {e}")))?;
+        for (file, hash) in pairs {
+            self.insert(&hash, &file);
+        }
+        Ok(())
+    }
+
+    /// Finding 311: add every merged object a finish held out of the
+    /// working tree (`.writ/finish_held_merges.json`, `paths` maps path to
+    /// blob); finish commits them from the store. Unparseable is an error,
+    /// as for the pending convergence preview.
+    pub fn add_held_merges(&mut self, writ_dir: &Path) -> WritResult<()> {
+        let path = writ_dir.join(HELD_MERGES_FILE);
+        if !path.is_file() {
+            return Ok(());
+        }
+        let unreadable =
+            |e: String| WritError::Other(format!("cannot read {}: {e}", path.display()));
+        let data = fs::read(&path).map_err(|e| unreadable(e.to_string()))?;
+        let record: serde_json::Value =
+            serde_json::from_slice(&data).map_err(|e| unreadable(e.to_string()))?;
+        let Some(paths) = record.get("paths") else {
+            return Ok(());
+        };
+        let pairs: std::collections::BTreeMap<String, String> =
+            serde_json::from_value(paths.clone()).map_err(|e| unreadable(format!("paths: {e}")))?;
         for (file, hash) in pairs {
             self.insert(&hash, &file);
         }

@@ -3,8 +3,6 @@
 //! Provides line-level diffing between file contents, producing
 //! structured output suitable for both human display and LLM consumption.
 
-use std::collections::HashMap;
-
 use serde::{Deserialize, Serialize};
 
 use crate::seal::ChangeType;
@@ -158,10 +156,62 @@ pub(crate) fn diff_ops(old: &[&str], new: &[&str]) -> Vec<EditOp> {
     ops
 }
 
+/// Finding 308: a fast hasher for maps keyed by a file's lines (interning
+/// here, line counts in survival). The std hasher (SipHash, randomly
+/// keyed) was a quarter of the full survival tier. This one is a word at a
+/// time multiply and rotate, not keyed: lines that collide on purpose can
+/// only make a diff slower, never different, since every lookup still
+/// compares the strings.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct LineHasher(u64);
+
+const LINE_HASH_K: u64 = 0x517c_c1b7_2722_0a95;
+
+impl LineHasher {
+    #[inline]
+    fn mix(&mut self, w: u64) {
+        self.0 = (self.0.rotate_left(5) ^ w).wrapping_mul(LINE_HASH_K);
+    }
+}
+
+impl std::hash::Hasher for LineHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        let mut chunks = bytes.chunks_exact(8);
+        for c in &mut chunks {
+            let mut w = [0u8; 8];
+            w.copy_from_slice(c);
+            self.mix(u64::from_le_bytes(w));
+        }
+        for &b in chunks.remainder() {
+            self.mix(u64::from(b));
+        }
+    }
+
+    #[inline]
+    fn write_u8(&mut self, i: u8) {
+        self.mix(u64::from(i));
+    }
+
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.mix(i as u64);
+    }
+}
+
+/// A map keyed by lines, with [`LineHasher`].
+pub type LineMap<K, V> = std::collections::HashMap<K, V, std::hash::BuildHasherDefault<LineHasher>>;
+
 /// Map every distinct line to a small integer so the inner loop compares
 /// `u32`s instead of strings.
 fn intern_lines<'a>(old: &[&'a str], new: &[&'a str]) -> (Vec<u32>, Vec<u32>) {
-    let mut ids: HashMap<&'a str, u32> = HashMap::with_capacity(old.len() + new.len());
+    let mut ids: LineMap<&'a str, u32> =
+        LineMap::with_capacity_and_hasher(old.len() + new.len(), Default::default());
     let mut intern = |line: &'a str| -> u32 {
         let next = ids.len() as u32;
         *ids.entry(line).or_insert(next)
@@ -426,6 +476,35 @@ fn group_into_hunks(
     }
 
     hunks
+}
+
+/// The diff as it stood before 308 (no common prefix or suffix trim):
+/// the reference the trimmed `diff_ops` must agree with.
+#[cfg(test)]
+pub(crate) fn diff_ops_reference(old: &[&str], new: &[&str]) -> Vec<EditOp> {
+    let (old_ids, new_ids) = intern_lines(old, new);
+    let new_present = presence(&old_ids, &new_ids);
+    let old_present = presence(&new_ids, &old_ids);
+    let old_keep: Vec<usize> = (0..old.len()).filter(|&i| old_present[i]).collect();
+    let new_keep: Vec<usize> = (0..new.len()).filter(|&j| new_present[j]).collect();
+    let a: Vec<u32> = old_keep.iter().map(|&i| old_ids[i]).collect();
+    let b: Vec<u32> = new_keep.iter().map(|&j| new_ids[j]).collect();
+    let mut matches = Vec::new();
+    let mut myers = Myers::new(a.len() + b.len());
+    myers.conquer(&a, 0, &b, 0, &mut matches);
+    let mut ops = Vec::with_capacity(old.len() + new.len());
+    let (mut oi, mut ni) = (0, 0);
+    for (ra, rb) in matches {
+        let (mo, mn) = (old_keep[ra], new_keep[rb]);
+        ops.extend((oi..mo).map(EditOp::Delete));
+        ops.extend((ni..mn).map(EditOp::Insert));
+        ops.push(EditOp::Equal(mo, mn));
+        oi = mo + 1;
+        ni = mn + 1;
+    }
+    ops.extend((oi..old.len()).map(EditOp::Delete));
+    ops.extend((ni..new.len()).map(EditOp::Insert));
+    ops
 }
 
 #[cfg(test)]
@@ -704,5 +783,168 @@ mod tests {
         assert!(diff_ops(&[], &[]).is_empty());
         assert_eq!(diff_ops(&["a"], &[]), vec![EditOp::Delete(0)]);
         assert_eq!(diff_ops(&[], &["a"]), vec![EditOp::Insert(0)]);
+    }
+
+    // ── Finding 308: the trimmed diff gives the same edit script ──────────
+
+    /// The inserted and deleted indices of an edit script, and its cost.
+    fn shape(ops: &[EditOp]) -> (Vec<usize>, Vec<usize>, usize) {
+        let mut ins = Vec::new();
+        let mut del = Vec::new();
+        for op in ops {
+            match *op {
+                EditOp::Insert(n) => ins.push(n),
+                EditOp::Delete(o) => del.push(o),
+                EditOp::Equal(..) => {}
+            }
+        }
+        let cost = ins.len() + del.len();
+        (ins, del, cost)
+    }
+
+    /// The deleted lines' content, sorted.
+    fn deleted_content<'a>(old: &[&'a str], del: &[usize]) -> Vec<&'a str> {
+        let mut v: Vec<&str> = del.iter().map(|&i| old[i]).collect();
+        v.sort_unstable();
+        v
+    }
+
+    /// The edit script is valid: equal pairs match and strictly increase,
+    /// and every index of both sides appears exactly once.
+    fn valid(old: &[&str], new: &[&str], ops: &[EditOp]) -> bool {
+        let (mut seen_o, mut seen_n) = (vec![0u8; old.len()], vec![0u8; new.len()]);
+        let (mut last_o, mut last_n): (Option<usize>, Option<usize>) = (None, None);
+        for op in ops {
+            match *op {
+                EditOp::Equal(o, n) => {
+                    if old[o] != new[n]
+                        || last_o.is_some_and(|l| o <= l)
+                        || last_n.is_some_and(|l| n <= l)
+                    {
+                        return false;
+                    }
+                    last_o = Some(o);
+                    last_n = Some(n);
+                    seen_o[o] += 1;
+                    seen_n[n] += 1;
+                }
+                EditOp::Delete(o) => seen_o[o] += 1,
+                EditOp::Insert(n) => seen_n[n] += 1,
+            }
+        }
+        seen_o.iter().chain(&seen_n).all(|&c| c == 1)
+    }
+
+    /// A small deterministic generator (no new dependency).
+    struct Lcg(u64);
+    impl Lcg {
+        fn next(&mut self) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            self.0 >> 33
+        }
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n.max(1)
+        }
+    }
+
+    /// 500 seeded cases: a file of 0 to 60 lines from a small alphabet (so
+    /// lines repeat, the hard case for a trim), edited by 0 to 6 inserts,
+    /// deletes or replaces placed anywhere, including right at the first
+    /// and last line and next to each other, so the changed line's
+    /// neighbours sit in the common prefix or suffix. The diff must be a
+    /// valid script, as short as the reference's, and give the same
+    /// inserted indices and the same deleted lines.
+    #[test]
+    fn f308_diff_matches_the_reference_on_500_seeded_cases() {
+        let mut rng = Lcg(0x308);
+        let alphabet = ["a", "b", "c", "", "}", "x", "fn f() {", "    let y = 1;"];
+        for case in 0..500 {
+            let n = rng.below(61) as usize;
+            let old: Vec<String> = (0..n)
+                .map(|_| alphabet[rng.below(alphabet.len() as u64) as usize].to_string())
+                .collect();
+            let mut new = old.clone();
+            for _ in 0..rng.below(7) {
+                let at = if new.is_empty() {
+                    0
+                } else {
+                    match rng.below(4) {
+                        0 => 0,
+                        1 => new.len() - 1,
+                        _ => rng.below(new.len() as u64) as usize,
+                    }
+                };
+                let line = format!("new {}", rng.below(5));
+                match rng.below(3) {
+                    0 => new.insert(at.min(new.len()), line),
+                    1 if !new.is_empty() => {
+                        new.remove(at);
+                    }
+                    _ if !new.is_empty() => new[at] = line,
+                    _ => new.push(line),
+                }
+            }
+            let o: Vec<&str> = old.iter().map(String::as_str).collect();
+            let m: Vec<&str> = new.iter().map(String::as_str).collect();
+            let got = diff_ops(&o, &m);
+            let want = diff_ops_reference(&o, &m);
+            assert!(valid(&o, &m, &got), "case {case}: invalid script");
+            let (gi, gd, gc) = shape(&got);
+            let (wi, wd, wc) = shape(&want);
+            assert_eq!(
+                gc, wc,
+                "case {case}: cost {gc} vs {wc}\nold {o:?}\nnew {m:?}"
+            );
+            // The same inserted lines (survival's additions). Which of two
+            // equal deleted lines a script names may differ, as two minimal
+            // scripts may; their content must not.
+            assert_eq!(gi, wi, "case {case}: inserted\nold {o:?}\nnew {m:?}");
+            assert_eq!(
+                deleted_content(&o, &gd),
+                deleted_content(&o, &wd),
+                "case {case}: deleted\nold {o:?}\nnew {m:?}"
+            );
+        }
+    }
+
+    /// The trim boundary: a change on the first line, the last line, or
+    /// beside a run of equal lines that the prefix or suffix would swallow.
+    #[test]
+    fn f308_trim_boundary_cases_match_the_reference() {
+        let cases: [(&str, &str); 8] = [
+            ("a\nb\nc", "x\nb\nc"),
+            ("a\nb\nc", "a\nb\nx"),
+            ("a\na\na", "a\na\na\na"),
+            ("a\na\na", "a\na"),
+            ("a\nb\na\nb", "a\nb\nx\na\nb"),
+            ("x\na\na\nx", "x\na\nx"),
+            ("", "a\nb"),
+            ("a\nb", ""),
+        ];
+        for (old, new) in cases {
+            let o: Vec<&str> = if old.is_empty() {
+                vec![]
+            } else {
+                old.lines().collect()
+            };
+            let m: Vec<&str> = if new.is_empty() {
+                vec![]
+            } else {
+                new.lines().collect()
+            };
+            let got = diff_ops(&o, &m);
+            assert!(valid(&o, &m, &got), "{old:?} -> {new:?}");
+            let (gi, gd, gc) = shape(&got);
+            let (wi, wd, wc) = shape(&diff_ops_reference(&o, &m));
+            assert_eq!((gi, gc), (wi, wc), "{old:?} -> {new:?}");
+            assert_eq!(
+                deleted_content(&o, &gd),
+                deleted_content(&o, &wd),
+                "{old:?} -> {new:?}"
+            );
+        }
     }
 }

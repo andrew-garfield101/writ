@@ -2808,6 +2808,7 @@ pub fn cached_store_check(writ_dir: &Path) -> WritResult<crate::gc::StoreCheck> 
     }
     fresh.add_workspace_indexes(writ_dir)?;
     fresh.add_pending_convergence(writ_dir)?;
+    fresh.add_held_merges(writ_dir)?;
 
     let mut refs: std::collections::BTreeMap<&String, &String> = cache.refs.iter().collect();
     for (h, at) in fresh.refs() {

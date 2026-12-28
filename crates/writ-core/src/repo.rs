@@ -1074,6 +1074,7 @@ impl Repository {
             verification,
             allow_empty,
             &[],
+            false,
             |_| true,
         )
     }
@@ -1125,7 +1126,11 @@ impl Repository {
             .into_iter()
             .filter(|(p, _)| !sealed.contains(p))
             .collect();
+        let merges = self.apply_held_merges(&specs, &mut plan.stage);
         plan.shared_open = self.shared_with_open_specs(&specs, &wanted, &plan.stage)?;
+        for f in &mut plan.shared_open {
+            f.held_merge = merges.contains(&f.path);
+        }
         plan.stale = self.stale_own_blobs(&specs, &wanted, &plan.stage)?;
         self.stage_own_content(&mut plan);
         Ok(plan)
@@ -1138,7 +1143,9 @@ impl Repository {
     /// and is listed in `held` with the reason.
     fn stage_own_content(&self, plan: &mut FinishPlan) {
         let newer: Vec<(String, Option<String>, String)> = plan
-            .newer_from_open()
+            .shared_open
+            .iter()
+            .filter(|f| !f.held_merge && f.own_hash != f.staged_hash)
             .map(|f| (f.path.clone(), f.own_hash.clone(), f.spec_id.clone()))
             .collect();
         for (path, own, spec_id) in newer {
@@ -1277,12 +1284,13 @@ impl Repository {
             };
         let mut shared = Vec::new();
         for (path, staged_hash) in stage {
-            let open_specs: Vec<(String, String)> = open
+            let (open_specs, open_hashes): (Vec<(String, String)>, Vec<Option<String>>) = open
                 .iter()
                 .filter_map(|(spec, seals)| {
-                    newest_touch(seals, path).map(|(_, seal_id, _)| (spec.id.clone(), seal_id))
+                    newest_touch(seals, path)
+                        .map(|(_, seal_id, hash)| ((spec.id.clone(), seal_id), hash))
                 })
-                .collect();
+                .unzip();
             if open_specs.is_empty() {
                 continue;
             }
@@ -1302,6 +1310,8 @@ impl Repository {
                 own_hash,
                 staged_hash: staged_hash.clone(),
                 open_specs,
+                open_hashes,
+                held_merge: false,
             });
         }
         Ok(shared)
@@ -2539,6 +2549,26 @@ impl Repository {
             .collect();
         out.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(out)
+    }
+
+    /// The newest seal on any spec that recorded `path`, with that spec and
+    /// the blob it recorded (finding 310). `None` when no spec sealed it.
+    pub fn newest_spec_seal_of(&self, path: &str) -> Option<PathSeal> {
+        let specs = self.list_specs().ok()?;
+        specs
+            .iter()
+            .flat_map(|spec| spec.sealed_by.iter().map(move |id| (spec, id)))
+            .filter_map(|(spec, id)| {
+                let seal = self.load_seal(id).ok()?;
+                let c = seal.changes.iter().find(|c| c.path == path)?;
+                Some(PathSeal {
+                    seal_id: seal.id.clone(),
+                    spec_id: spec.id.clone(),
+                    hash: c.new_hash.clone(),
+                    at: seal.timestamp,
+                })
+            })
+            .max_by_key(|n| n.at)
     }
 
     /// Finding 253: files whose sealed content (the index, and the file on
@@ -9158,6 +9188,40 @@ impl Repository {
             verification,
             allow_empty,
             paths,
+            false,
+            |path| {
+                paths
+                    .iter()
+                    .any(|p| path == p || path.starts_with(&format!("{p}/")))
+            },
+        )
+    }
+
+    /// [`Self::seal_paths`] for an explicit `writ seal --spec S --paths`
+    /// (finding 310): a named path with no change whose newest seal, with
+    /// the content on disk, is on another spec is sealed again under `S`
+    /// (a reattribution: the change has the same old and new blob). The
+    /// hook and internal callers use `seal_paths`, which never moves work.
+    #[allow(clippy::too_many_arguments)]
+    pub fn seal_paths_reattributing(
+        &self,
+        agent: AgentIdentity,
+        summary: String,
+        spec_id: Option<String>,
+        status: TaskStatus,
+        verification: Verification,
+        paths: &[String],
+        allow_empty: bool,
+    ) -> WritResult<Seal> {
+        self.seal_matching(
+            agent,
+            summary,
+            spec_id,
+            status,
+            verification,
+            allow_empty,
+            paths,
+            true,
             |path| {
                 paths
                     .iter()
@@ -9177,6 +9241,7 @@ impl Repository {
         verification: Verification,
         allow_empty: bool,
         named: &[String],
+        reattribute: bool,
         select: impl Fn(&str) -> bool,
     ) -> WritResult<Seal> {
         let warnings = self.seal_prechecks(&agent.id, spec_id.as_deref())?;
@@ -9220,6 +9285,32 @@ impl Repository {
                             status: FileStatus::Modified,
                         });
                     }
+                }
+            }
+        }
+        // Finding 310: a named path with no change whose newest seal, with
+        // the content on disk, is on another spec moves to this spec: a
+        // reattribution seal (its change has the same old and new blob).
+        if let Some(sid) = spec_id.as_deref().filter(|_| reattribute) {
+            for p in named {
+                if working_state.changes.iter().any(|f| &f.path == p) {
+                    continue;
+                }
+                let Some(hash) = index.get_hash(p).map(String::from) else {
+                    continue;
+                };
+                let on_disk = fs::read(self.root.join(p))
+                    .map(|b| crate::hash::hash_bytes(&b) == hash)
+                    .unwrap_or(false);
+                let elsewhere = self
+                    .newest_spec_seal_of(p)
+                    .is_some_and(|n| n.spec_id != sid && n.hash.as_deref() == Some(&hash));
+                if on_disk && elsewhere {
+                    working_state.changes.push(state::FileState {
+                        path: p.clone(),
+                        status: FileStatus::Modified,
+                        hash: Some(hash),
+                    });
                 }
             }
         }
@@ -10272,9 +10363,87 @@ impl Repository {
         Ok(DryConvergence { report, contents })
     }
 
+    /// Finding 311: stage finish's held merges (see
+    /// [`Self::materialize_convergence`]) in place of the index content.
+    /// A record whose specs are no longer all committable (a finish
+    /// committed them) is spent and ignored. Returns the paths it set.
+    fn apply_held_merges(
+        &self,
+        specs: &[Spec],
+        stage: &mut [(String, Option<String>)],
+    ) -> HashSet<String> {
+        let Some(held) = HeldMerges::load(&self.writ_dir) else {
+            return HashSet::new();
+        };
+        let live = held
+            .specs
+            .iter()
+            .all(|id| specs.iter().any(|s| &s.id == id && s.is_committable()));
+        if !live {
+            return HashSet::new();
+        }
+        let mut set = HashSet::new();
+        for (path, hash) in stage.iter_mut() {
+            if let Some(h) = held.paths.get(path.as_str()) {
+                *hash = Some(h.clone());
+                set.insert(path.clone());
+            }
+        }
+        set
+    }
+
+    /// The newest sealed blob of `path` of each open spec outside
+    /// `converged` (`None`: that seal deleted it).
+    fn open_spec_blobs(&self, converged: &[String], path: &str) -> Vec<Option<String>> {
+        let Ok(specs) = self.list_specs() else {
+            return Vec::new();
+        };
+        specs
+            .iter()
+            .filter(|s| Self::spec_is_open(s) && !converged.contains(&s.id))
+            .filter_map(|s| self.spec_seals(&s.id).ok())
+            .filter_map(|seals| {
+                seals.iter().find_map(|seal| {
+                    seal.changes
+                        .iter()
+                        .find(|c| c.path == path)
+                        .map(|c| c.new_hash.clone())
+                })
+            })
+            .collect()
+    }
+
     /// Write converged file content from object store to working directory.
+    ///
+    /// Finding 311: a path whose working tree holds work the merge would
+    /// lose (an open spec's newest seal, or content writ never stored) is
+    /// not written, and its index entry is left alone; the merge is
+    /// recorded in `.writ/finish_held_merges.json` and finish commits it
+    /// from there.
     pub fn materialize_convergence(&self, report: &SealTreeConvergenceReport) -> WritResult<()> {
+        let mut held = HeldMerges {
+            specs: report.specs_converged.clone(),
+            paths: BTreeMap::new(),
+        };
+        let mut written: Vec<(String, String)> = Vec::new();
         for (path, hash) in &report.shadow_results {
+            let tree = fs::read(self.root.join(path))
+                .ok()
+                .map(|b| crate::hash::hash_bytes(&b));
+            let unstored = tree.as_ref().is_some_and(|h| !self.objects.exists(h));
+            if tree.as_deref() != Some(hash.as_str())
+                && (unstored
+                    || self
+                        .open_spec_blobs(&report.specs_converged, path)
+                        .contains(&tree))
+            {
+                held.paths.insert(path.clone(), hash.clone());
+                continue;
+            }
+            written.push((path.clone(), hash.clone()));
+        }
+        held.save(&self.writ_dir)?;
+        for (path, hash) in &written {
             let bytes = self.objects.retrieve(hash)?;
             let content = String::from_utf8_lossy(&bytes);
             let full_path = self.root.join(path);
@@ -10286,9 +10455,9 @@ impl Repository {
         }
 
         // Update the index.
-        if !report.shadow_results.is_empty() {
+        if !written.is_empty() {
             let mut index = self.load_index().unwrap_or_default();
-            for (path, hash) in &report.shadow_results {
+            for (path, hash) in &written {
                 let bytes = self.objects.retrieve(hash)?;
                 index.entries.insert(
                     path.clone(),
@@ -13493,6 +13662,51 @@ fn build_quality_report(
     }
 }
 
+/// Finding 311: merges finish's seal tree convergence made but did not
+/// write into the working tree, because the tree held later work. Finish
+/// commits them; they are spent once their specs are committed.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct HeldMerges {
+    /// The specs the merge converged.
+    specs: Vec<String>,
+    /// Path to merged blob.
+    paths: BTreeMap<String, String>,
+}
+
+impl HeldMerges {
+    const FILE: &'static str = crate::gc::HELD_MERGES_FILE;
+
+    fn load(writ_dir: &Path) -> Option<Self> {
+        let text = fs::read_to_string(writ_dir.join(Self::FILE)).ok()?;
+        serde_json::from_str(&text).ok()
+    }
+
+    /// Write the record, or remove it when nothing is held.
+    fn save(&self, writ_dir: &Path) -> WritResult<()> {
+        let path = writ_dir.join(Self::FILE);
+        if self.paths.is_empty() {
+            match fs::remove_file(&path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                _ => return Ok(()),
+            }
+        }
+        let text = serde_json::to_string_pretty(self)
+            .map_err(|e| WritError::Other(format!("could not encode {}: {e}", Self::FILE)))?;
+        fs::write(path, text)?;
+        Ok(())
+    }
+}
+
+/// A spec's seal of one path (finding 310).
+#[derive(Debug, Clone)]
+pub struct PathSeal {
+    pub seal_id: String,
+    pub spec_id: String,
+    /// The blob the seal recorded (`None`: it deleted the path).
+    pub hash: Option<String>,
+    pub at: DateTime<Utc>,
+}
+
 /// What `writ finish` stages for a set of completed specs (S.1).
 ///
 /// Only paths captured by the specs' seals are staged, with the content
@@ -13555,13 +13769,31 @@ pub struct SharedOpenFile {
     pub staged_hash: Option<String>,
     /// Open specs that sealed the path, as `(spec_id, newest seal id)`.
     pub open_specs: Vec<(String, String)>,
+    /// Each open spec's newest sealed blob of the path, in `open_specs`
+    /// order (finding 311).
+    pub open_hashes: Vec<Option<String>>,
+    /// Finding 311: `staged_hash` is finish's merge of the done specs, which
+    /// was kept out of the working tree because the tree holds later work.
+    pub held_merge: bool,
 }
 
 impl SharedOpenFile {
-    /// True when the staged content is not the committing spec's own blob:
-    /// an open spec sealed newer content.
+    /// The blob this finish commits for the path: the committing spec's own
+    /// (finding 249), or finish's merge of the done specs (finding 311).
+    pub fn committed_hash(&self) -> &Option<String> {
+        if self.held_merge {
+            &self.staged_hash
+        } else {
+            &self.own_hash
+        }
+    }
+
+    /// True when an open spec sealed content this finish does not commit;
+    /// that content stays uncommitted. False only when every open spec's
+    /// newest blob equals the committed one (finding 311: compared by
+    /// bytes, never assumed).
     pub fn is_newer(&self) -> bool {
-        self.own_hash != self.staged_hash
+        self.open_hashes.iter().any(|h| h != self.committed_hash())
     }
 }
 
@@ -27497,6 +27729,58 @@ mod seal_tree_convergence_tests {
         let merged = String::from_utf8_lossy(&merged_bytes);
         assert!(merged.contains("HEADER-A"));
         assert!(merged.contains("FOOTER-B"));
+    }
+
+    /// Finding 311: materializing a merge never writes over a file whose
+    /// tree holds content writ never stored; the merge is held for finish.
+    #[test]
+    fn f311_materialize_holds_a_merge_when_the_tree_has_unstored_edits() {
+        let (dir, repo) = setup_seal_tree_repo();
+        let file = dir.path().join("shared.txt");
+        fs::write(&file, "HEADER-A\nline1\nline2\nline3\nline4\nline5\n").unwrap();
+        repo.seal_all_pending(
+            agent("agent-a"),
+            "add header".into(),
+            Some("spec-a".into()),
+            TaskStatus::InProgress,
+            Verification::default(),
+            false,
+        )
+        .unwrap();
+        fs::write(&file, "line1\nline2\nline3\nline4\nline5\nFOOTER-B\n").unwrap();
+        repo.seal_all_pending(
+            agent("agent-b"),
+            "add footer".into(),
+            Some("spec-b".into()),
+            TaskStatus::InProgress,
+            Verification::default(),
+            false,
+        )
+        .unwrap();
+        let report = repo
+            .converge_from_seal_trees(
+                &["spec-a".into(), "spec-b".into()],
+                ConvergeStrategy::Escalate,
+            )
+            .unwrap();
+        let (path, merged) = report.shadow_results[0].clone();
+        let index_before = repo.load_index().unwrap().get_hash(&path).map(String::from);
+        let unsealed = "line1\nline2\nline3\nline4\nline5\nFOOTER-B\nnobody sealed this\n";
+        fs::write(&file, unsealed).unwrap();
+
+        repo.materialize_convergence(&report).unwrap();
+
+        assert_eq!(fs::read_to_string(&file).unwrap(), unsealed, "tree kept");
+        assert_eq!(
+            repo.load_index().unwrap().get_hash(&path).map(String::from),
+            index_before,
+            "index left alone"
+        );
+        let held = HeldMerges::load(&repo.writ_dir).expect("merge held");
+        assert_eq!(held.paths.get(&path), Some(&merged));
+        let mut live = crate::gc::LiveObjects::new(&repo.writ_dir);
+        live.add_held_merges(&repo.writ_dir).unwrap();
+        assert!(live.contains(&merged), "gc keeps the held merge's object");
     }
 
     /// Every object hash on disk.

@@ -20,6 +20,14 @@ OUT="$ROOT/bench/context/results/test-gate.json"
 mkdir -p "$(dirname "$OUT")"
 cd "$ROOT"
 
+# Run from a bare `git archive` (CC's control): no `.writ/` at the root means the
+# checks that read "this repo's" store (verify, doctor, survival, hook latency,
+# and the context brief) cannot run. They are reported as n/a, counted as
+# neither pass nor fail; Rust, the ignored list and Python still decide. In the
+# checkout nothing changes.
+NO_STORE=0
+[[ -d "$ROOT/.writ" ]] || NO_STORE=1
+
 # Identity is scrubbed for the whole gate: the MCP unit tests and the Python
 # resolver tests assume no WRIT_AGENT_ID (S.3), and an agent running the gate
 # exports its own. Tests that need an identity set it per command.
@@ -86,6 +94,10 @@ bare_ignores="$(grep -rnE '#\[ignore\][[:space:]]*$' crates --include='*.rs' | g
 # Store verify on this repo with the binary the Rust run just built. verify
 # exits 1 on any failure; capture it. This repo's three finding 28 blobs are
 # the expected outcome, anything else fails the gate.
+DOCTOR_BIN="$ROOT/target/release/writ"
+verify_rc=0; verify_json=""; survival_json=""; survival_ms=""; survival_rc=""; newest_seal=""
+doctor_json=""; doctor_rc=0; doctor_ms=""; safe_hits=""; hook_json=""; hook_rc=0
+if [[ $NO_STORE -eq 0 ]]; then
 WRIT_BIN="${WRIT:-$ROOT/target/debug/writ}"
 verify_rc=0
 verify_json="$(python3 "$ROOT/bench/verify_check.py" "$ROOT" --writ "$WRIT_BIN" \
@@ -99,7 +111,6 @@ verify_json="$(python3 "$ROOT/bench/verify_check.py" "$ROOT" --writ "$WRIT_BIN" 
 # never contain "safe to finish" (the release build carries no test code, so
 # the tests asserting its absence do not count). The brief must stay under
 # 2 KB and carry a `doctor:` line.
-DOCTOR_BIN="$ROOT/target/release/writ"
 # Survival tier (sprint 4, Aubs negative 4), run FIRST: `writ doctor
 # --survival` on this repo, release build, budget 10 s. The fast doctor below
 # then reads the cached result, so on a green store its headline must be the
@@ -148,6 +159,7 @@ hook_rc=0
 python3 "$ROOT/bench/fleet/sim.py" --writ "$DOCTOR_BIN" --clone "$ROOT" --agents 1 --edits 50 \
     --sequential --budget-p50-ms 150 --budget-max-ms 500 --json "$hook_json" \
     >"$(dirname "$OUT")/test-gate-hook-latency.txt" 2>&1 || hook_rc=$?
+fi
 fleet_json="$(dirname "$OUT")/test-gate-fleet.json"
 fleet_rc=0
 if [[ $hook_rc -ne 3 ]]; then
@@ -155,7 +167,11 @@ if [[ $hook_rc -ne 3 ]]; then
         --json "$fleet_json" >"$(dirname "$OUT")/test-gate-fleet.txt" 2>&1 || fleet_rc=$?
 fi
 brief_out="$(dirname "$OUT")/test-gate-brief.txt"
-"$DOCTOR_BIN" context --format brief >"$brief_out" 2>/dev/null || true
+if [[ $NO_STORE -eq 0 ]]; then
+    "$DOCTOR_BIN" context --format brief >"$brief_out" 2>/dev/null || true
+else
+    : >"$brief_out"
+fi
 
 python -m pytest crates/writ-py/tests bench/test_verify_check.py bench/fleet tools/stranger_kit -q -p no:cacheprovider -rxXf >"$py_log" 2>&1
 py_rc=$?
@@ -166,7 +182,7 @@ RUST_LOG="$rust_log" PY_LOG="$py_log" RUST_RC=$rust_rc PY_RC=$py_rc \
 VERIFY_JSON="$verify_json" VERIFY_RC=$verify_rc \
 SURVIVAL_JSON="$survival_json" SURVIVAL_MS="$survival_ms" SURVIVAL_RC="$survival_rc" NEWEST_SEAL="$newest_seal" \
 HOOK_JSON="$hook_json" HOOK_RC=$hook_rc FLEET_JSON="$fleet_json" FLEET_RC=$fleet_rc DOCTOR_JSON="$doctor_json" DOCTOR_RC=$doctor_rc DOCTOR_MS="$doctor_ms" SAFE_HITS="$safe_hits" BRIEF_OUT="$brief_out" \
-BARE="$bare_ignores" OUT="$OUT" python3 - <<'PY'
+NO_STORE=$NO_STORE BARE="$bare_ignores" OUT="$OUT" python3 - <<'PY'
 import json, os, re, datetime as dt
 
 rust = open(os.environ["RUST_LOG"]).read()
@@ -196,6 +212,8 @@ EXPECTED_IGNORED = {
     "f136_info_note_on_a_committed_spec_survives_the_bound_in_both_tiers",  # 136 info variant (Haris)
     "repo::tests::f222_concurrent_seals_and_updates_lose_no_sealed_by",  # 222: fix built and held out of 0.4.6 (7% over the 50x5 line); remove when 222 proper lands
     # Sprint 8 (0.4.5), assertions before the code (Bri, harness-0-4-5); remove each as it lands.
+    # Sprint 12 survival (308): store wide check, run by hand with WRIT_308_STORE=<checkout copy>.
+    "convergence::survival::tests::f308_store_additions_match_the_reference",  # needs WRIT_308_STORE, a copy of a real store
 }
 # Gate checks waiting on an implementation: reported, not failed, and a
 # problem once they pass (remove the entry then), like EXPECTED_IGNORED.
@@ -241,117 +259,109 @@ for key in ("failed", "errors", "xpassed"):
         problems.append(f"python: {p[key]} {key}")
 if int(os.environ["PY_RC"]) not in (0,) and not problems:
     problems.append(f"python: pytest rc {os.environ['PY_RC']}")
+NO_STORE = os.environ.get("NO_STORE") == "1"
+NA = "n/a: not a writ repository"
 try:
+    if NO_STORE:
+        raise StopIteration
     verify = json.loads(os.environ["VERIFY_JSON"])
     if verify["verdict"] == "FAIL":
         problems.extend(f"verify: {v}" for v in verify["problems"])
+except StopIteration:
+    verify = {"status": NA}
 except json.JSONDecodeError:
     verify = {"verdict": "ERROR", "detail": os.environ["VERIFY_JSON"].strip()[:300]}
     problems.append(f"verify: could not run (rc {os.environ['VERIFY_RC']}): {verify['detail']}")
 # Doctor on this repo (exit criterion 4, 5).
 DOCTOR_BUDGET_MS = 300
 BRIEF_BUDGET_BYTES = 2048
-doctor = {"rc": int(os.environ["DOCTOR_RC"]), "budget_ms": DOCTOR_BUDGET_MS}
-try:
-    d = json.load(open(os.environ["DOCTOR_JSON"]))
-    doctor.update(headline=d.get("headline"), tier=d.get("tier"), clean=d.get("clean"),
-                  elapsed_ms=d.get("elapsed_ms"),
-                  findings=[f"{f['check']}/{f['severity']}: {f['message']}" for f in d.get("findings", [])])
-except (ValueError, OSError):
-    doctor["error"] = open(os.environ["DOCTOR_JSON"]).read().strip()[:300]
-doctor["wall_ms_median5"] = int(os.environ["DOCTOR_MS"]) if os.environ["DOCTOR_MS"].isdigit() else None
-# Release (GATE_RELEASE=1): exit 0 required. Mid-sprint the shared tree
-# carries other agents' in-flight work, so yellow is reported, red fails.
-doctor["release_mode"] = os.environ.get("GATE_RELEASE") == "1"
-reds = [f for f in doctor.get("findings", []) if "/red:" in f]
-if doctor.get("error") or (doctor["rc"] != 0 and (doctor["release_mode"] or reds)):
-    problems.append(f"doctor: exit {doctor['rc']} on this repo: {doctor.get('findings') or doctor.get('error')}")
-if doctor["wall_ms_median5"] is None or doctor["wall_ms_median5"] > DOCTOR_BUDGET_MS:
-    problems.append(f"doctor: {doctor['wall_ms_median5']} ms median wall time, budget {DOCTOR_BUDGET_MS} ms")
-SURVIVAL_BUDGET_MS = 10_000
-survival = {"budget_ms": SURVIVAL_BUDGET_MS}
-if os.environ.get("SURVIVAL_RC", "") == "":
-    survival["available"] = False
-    if doctor.get("tier") != "fast" or "survival check not available until 0.4.1" not in (doctor.get("headline") or ""):
-        problems.append(f"doctor: honesty headline missing tier or survival note: {doctor.get('headline')!r}")
+if NO_STORE:
+    doctor = {"status": NA, "survival": {"status": NA}, "brief": {"status": NA}}
+    pending = []
 else:
-    survival["available"] = True
-    survival["rc"] = int(os.environ["SURVIVAL_RC"])
-    survival["wall_ms"] = int(os.environ["SURVIVAL_MS"]) if os.environ["SURVIVAL_MS"].isdigit() else None
+    doctor = {"rc": int(os.environ["DOCTOR_RC"]), "budget_ms": DOCTOR_BUDGET_MS}
     try:
-        sv = json.load(open(os.environ["SURVIVAL_JSON"]))
-        survival.update(headline=sv.get("headline"), clean=sv.get("clean"),
-                        survival_last_green=sv.get("survival_last_green"),
-                        findings=[f"{f['check']}/{f['severity']}: {f['message'][:160]}" for f in sv.get("findings", [])])
+        d = json.load(open(os.environ["DOCTOR_JSON"]))
+        doctor.update(headline=d.get("headline"), tier=d.get("tier"), clean=d.get("clean"),
+                      elapsed_ms=d.get("elapsed_ms"),
+                      findings=[f"{f['check']}/{f['severity']}: {f['message']}" for f in d.get("findings", [])])
     except (ValueError, OSError):
-        survival["error"] = open(os.environ["SURVIVAL_JSON"]).read().strip()[:300]
-    newest = os.environ.get("NEWEST_SEAL", "")
-    green = survival.get("survival_last_green") or ""
-    head = (survival.get("headline") or "").lower()
-    if survival.get("error"):
-        problems.append(f"survival: could not run: {survival['error']}")
-    elif survival["rc"] != 0 and (doctor["release_mode"] or any("/red:" in f for f in survival.get("findings", []))):
-        problems.append(f"survival: exit {survival['rc']} on this repo: {survival.get('findings')}")
-    if survival["wall_ms"] is None or survival["wall_ms"] > SURVIVAL_BUDGET_MS:
-        problems.append(f"survival: {survival['wall_ms']} ms on this repo, budget {SURVIVAL_BUDGET_MS} ms")
-    fast_head = doctor.get("headline") or ""
-    survival["fast_headline_after"] = fast_head
-    green_now = bool(survival.get("clean") and green and newest[:12] and newest.startswith(green[:12]))
-    if green_now and doctor.get("clean"):
-        want = f"fast checks clean; survival green as of {newest[:12]}; safe to finish"
-        if fast_head != want:
-            problems.append(f"survival: green on {newest[:12]} but fast headline is {fast_head!r}, want {want!r}")
-    elif "safe to finish" in fast_head.lower() or "safe to finish" in head:
-        problems.append(f"honesty: 'safe to finish' without both tiers green on the newest seal "
-                        f"({green!r} vs {newest[:12]!r}): {fast_head!r}")
-    if doctor["release_mode"] and not green_now:
-        problems.append(f"survival: not green on the newest seal in release mode: {survival.get('headline')!r}")
-    if "survival_tier" in PENDING_GATE_CHECKS:
-        problems.append("gate: survival tier exists now, remove survival_tier from PENDING_GATE_CHECKS")
-doctor["survival"] = survival
-safe_hits = [h for h in os.environ["SAFE_HITS"].splitlines() if h.strip()]
-if safe_hits:
-    problems.append(f"honesty: 'safe to finish' present in shipped artifacts: {safe_hits}")
-brief = open(os.environ["BRIEF_OUT"], "rb").read()
-brief_line = next((l for l in brief.decode("utf-8", "replace").splitlines()
-                   if l.strip().startswith("doctor:")), None)
-doctor["brief_bytes"] = len(brief)
-doctor["brief_line"] = brief_line
-if len(brief) >= BRIEF_BUDGET_BYTES:
-    problems.append(f"brief: {len(brief)} bytes, budget {BRIEF_BUDGET_BYTES}")
-pending = []
-if not survival["available"]:
-    if "survival_tier" in PENDING_GATE_CHECKS:
-        pending.append("survival_tier")
+        doctor["error"] = open(os.environ["DOCTOR_JSON"]).read().strip()[:300]
+    doctor["wall_ms_median5"] = int(os.environ["DOCTOR_MS"]) if os.environ["DOCTOR_MS"].isdigit() else None
+    # Release (GATE_RELEASE=1): exit 0 required. Mid-sprint the shared tree
+    # carries other agents' in-flight work, so yellow is reported, red fails.
+    doctor["release_mode"] = os.environ.get("GATE_RELEASE") == "1"
+    reds = [f for f in doctor.get("findings", []) if "/red:" in f]
+    if doctor.get("error") or (doctor["rc"] != 0 and (doctor["release_mode"] or reds)):
+        problems.append(f"doctor: exit {doctor['rc']} on this repo: {doctor.get('findings') or doctor.get('error')}")
+    if doctor["wall_ms_median5"] is None or doctor["wall_ms_median5"] > DOCTOR_BUDGET_MS:
+        problems.append(f"doctor: {doctor['wall_ms_median5']} ms median wall time, budget {DOCTOR_BUDGET_MS} ms")
+    SURVIVAL_BUDGET_MS = 10_000
+    survival = {"budget_ms": SURVIVAL_BUDGET_MS}
+    if os.environ.get("SURVIVAL_RC", "") == "":
+        survival["available"] = False
+        if doctor.get("tier") != "fast" or "survival check not available until 0.4.1" not in (doctor.get("headline") or ""):
+            problems.append(f"doctor: honesty headline missing tier or survival note: {doctor.get('headline')!r}")
     else:
-        problems.append("survival: `writ doctor --survival` not available in the release build")
-if brief_line is None:
-    if "brief_doctor_line" in PENDING_GATE_CHECKS:
-        pending.append("brief_doctor_line")
-    else:
-        problems.append("brief: no doctor: line in context --format brief")
-elif "brief_doctor_line" in PENDING_GATE_CHECKS:
-    problems.append("gate: brief_doctor_line passes now, remove it from PENDING_GATE_CHECKS")
-hook_rc = int(os.environ["HOOK_RC"])
-hook = {"rc": hook_rc}
-try:
-    hook.update(json.load(open(os.environ["HOOK_JSON"])))
-except (OSError, json.JSONDecodeError):
-    pass
-if hook_rc == 3:
-    if "auto_seal_hook_latency" in PENDING_GATE_CHECKS:
-        pending.append("auto_seal_hook_latency")
-    else:
-        problems.append("hook: the release build installs no PostToolUse hook")
-elif hook_rc != 0:
-    problems.append(f"hook: latency over budget or harness error (rc {hook_rc}): "
-                    f"{hook.get('over_budget') or 'see test-gate-hook-latency.txt'}")
-else:
-    if "auto_seal_hook_latency" in PENDING_GATE_CHECKS:
-        problems.append("gate: auto seal hook exists now, remove auto_seal_hook_latency from PENDING_GATE_CHECKS")
-    if hook.get("hook_exit_nonzero") or hook.get("cross") or hook.get("edits_never_sealed"):
-        problems.append(f"hook: exit nonzero {hook.get('hook_exit_nonzero')}, cross {hook.get('cross')}, "
-                        f"never sealed {hook.get('edits_never_sealed')}")
+        survival["available"] = True
+        survival["rc"] = int(os.environ["SURVIVAL_RC"])
+        survival["wall_ms"] = int(os.environ["SURVIVAL_MS"]) if os.environ["SURVIVAL_MS"].isdigit() else None
+        try:
+            sv = json.load(open(os.environ["SURVIVAL_JSON"]))
+            survival.update(headline=sv.get("headline"), clean=sv.get("clean"),
+                            survival_last_green=sv.get("survival_last_green"),
+                            findings=[f"{f['check']}/{f['severity']}: {f['message'][:160]}" for f in sv.get("findings", [])])
+        except (ValueError, OSError):
+            survival["error"] = open(os.environ["SURVIVAL_JSON"]).read().strip()[:300]
+        newest = os.environ.get("NEWEST_SEAL", "")
+        green = survival.get("survival_last_green") or ""
+        head = (survival.get("headline") or "").lower()
+        if survival.get("error"):
+            problems.append(f"survival: could not run: {survival['error']}")
+        elif survival["rc"] != 0 and (doctor["release_mode"] or any("/red:" in f for f in survival.get("findings", []))):
+            problems.append(f"survival: exit {survival['rc']} on this repo: {survival.get('findings')}")
+        if survival["wall_ms"] is None or survival["wall_ms"] > SURVIVAL_BUDGET_MS:
+            problems.append(f"survival: {survival['wall_ms']} ms on this repo, budget {SURVIVAL_BUDGET_MS} ms")
+        fast_head = doctor.get("headline") or ""
+        survival["fast_headline_after"] = fast_head
+        green_now = bool(survival.get("clean") and green and newest[:12] and newest.startswith(green[:12]))
+        if green_now and doctor.get("clean"):
+            want = f"fast checks clean; survival green as of {newest[:12]}; safe to finish"
+            if fast_head != want:
+                problems.append(f"survival: green on {newest[:12]} but fast headline is {fast_head!r}, want {want!r}")
+        elif "safe to finish" in fast_head.lower() or "safe to finish" in head:
+            problems.append(f"honesty: 'safe to finish' without both tiers green on the newest seal "
+                            f"({green!r} vs {newest[:12]!r}): {fast_head!r}")
+        if doctor["release_mode"] and not green_now:
+            problems.append(f"survival: not green on the newest seal in release mode: {survival.get('headline')!r}")
+        if "survival_tier" in PENDING_GATE_CHECKS:
+            problems.append("gate: survival tier exists now, remove survival_tier from PENDING_GATE_CHECKS")
+    doctor["survival"] = survival
+    safe_hits = [h for h in os.environ["SAFE_HITS"].splitlines() if h.strip()]
+    if safe_hits:
+        problems.append(f"honesty: 'safe to finish' present in shipped artifacts: {safe_hits}")
+    brief = open(os.environ["BRIEF_OUT"], "rb").read()
+    brief_line = next((l for l in brief.decode("utf-8", "replace").splitlines()
+                       if l.strip().startswith("doctor:")), None)
+    doctor["brief_bytes"] = len(brief)
+    doctor["brief_line"] = brief_line
+    if len(brief) >= BRIEF_BUDGET_BYTES:
+        problems.append(f"brief: {len(brief)} bytes, budget {BRIEF_BUDGET_BYTES}")
+    pending = []
+    if not survival["available"]:
+        if "survival_tier" in PENDING_GATE_CHECKS:
+            pending.append("survival_tier")
+        else:
+            problems.append("survival: `writ doctor --survival` not available in the release build")
+    if brief_line is None:
+        if "brief_doctor_line" in PENDING_GATE_CHECKS:
+            pending.append("brief_doctor_line")
+        else:
+            problems.append("brief: no doctor: line in context --format brief")
+    elif "brief_doctor_line" in PENDING_GATE_CHECKS:
+        problems.append("gate: brief_doctor_line passes now, remove it from PENDING_GATE_CHECKS")
+if NO_STORE:
+    hook = {"status": NA}
     try:
         fleet = json.load(open(os.environ["FLEET_JSON"]))
     except (OSError, json.JSONDecodeError):
@@ -360,11 +370,41 @@ else:
                                                    "hook_exit_nonzero", "cross", "store_ok")}
     if int(os.environ["FLEET_RC"]) != 0 or not fleet:
         problems.append(f"fleet: sim.py 50 x 5 failed (rc {os.environ['FLEET_RC']}), see test-gate-fleet.txt")
-    elif fleet.get("edits_never_sealed") or fleet.get("hook_exit_nonzero") or fleet.get("cross") \
-            or not fleet.get("store_ok"):
-        problems.append(f"fleet: 50 x 5 never sealed {fleet.get('edits_never_sealed')}, exit nonzero "
-                        f"{fleet.get('hook_exit_nonzero')}, cross {fleet.get('cross')}, store_ok {fleet.get('store_ok')}")
-doctor["pending"] = pending
+else:
+    hook_rc = int(os.environ["HOOK_RC"])
+    hook = {"rc": hook_rc}
+    try:
+        hook.update(json.load(open(os.environ["HOOK_JSON"])))
+    except (OSError, json.JSONDecodeError):
+        pass
+    if hook_rc == 3:
+        if "auto_seal_hook_latency" in PENDING_GATE_CHECKS:
+            pending.append("auto_seal_hook_latency")
+        else:
+            problems.append("hook: the release build installs no PostToolUse hook")
+    elif hook_rc != 0:
+        problems.append(f"hook: latency over budget or harness error (rc {hook_rc}): "
+                        f"{hook.get('over_budget') or 'see test-gate-hook-latency.txt'}")
+    else:
+        if "auto_seal_hook_latency" in PENDING_GATE_CHECKS:
+            problems.append("gate: auto seal hook exists now, remove auto_seal_hook_latency from PENDING_GATE_CHECKS")
+        if hook.get("hook_exit_nonzero") or hook.get("cross") or hook.get("edits_never_sealed"):
+            problems.append(f"hook: exit nonzero {hook.get('hook_exit_nonzero')}, cross {hook.get('cross')}, "
+                            f"never sealed {hook.get('edits_never_sealed')}")
+        try:
+            fleet = json.load(open(os.environ["FLEET_JSON"]))
+        except (OSError, json.JSONDecodeError):
+            fleet = {}
+        hook["fleet_50"] = {k: fleet.get(k) for k in ("hook_ms", "window_ms", "edits", "edits_never_sealed",
+                                                       "hook_exit_nonzero", "cross", "store_ok")}
+        if int(os.environ["FLEET_RC"]) != 0 or not fleet:
+            problems.append(f"fleet: sim.py 50 x 5 failed (rc {os.environ['FLEET_RC']}), see test-gate-fleet.txt")
+        elif fleet.get("edits_never_sealed") or fleet.get("hook_exit_nonzero") or fleet.get("cross") \
+                or not fleet.get("store_ok"):
+            problems.append(f"fleet: 50 x 5 never sealed {fleet.get('edits_never_sealed')}, exit nonzero "
+                            f"{fleet.get('hook_exit_nonzero')}, cross {fleet.get('cross')}, store_ok {fleet.get('store_ok')}")
+if not NO_STORE:
+    doctor["pending"] = pending
 result_failures = re.findall(r"^test (\S+) \.\.\. FAILED", rust, re.M)
 # Finding 27 watch list: tests seen failing once under full-suite load and
 # passing alone. Still gate failures; labelled so a recurrence is recognised.
@@ -389,9 +429,13 @@ result = {
     "rust_ignored": sorted(ignored_tests),
     "python_xfails": re.findall(r"^XFAIL (\S+)", py, re.M),
     "python_failures": re.findall(r"^(?:FAILED|ERROR) (\S+)", py, re.M),
+    "store_checks": NA if NO_STORE else "ran",
     "passed": not problems, "problems": problems,
 }
 json.dump(result, open(os.environ["OUT"], "w"), indent=2)
 print(json.dumps(result, indent=2))
+na = "; store checks n/a: not a writ repository (verify, doctor, survival, hook latency, brief)" if NO_STORE else ""
+print(f"gate brief: {'PASS' if not problems else 'FAIL'}; rust {r['passed']}/{r['failed']}/{r['ignored']}; "
+      f"python {p.get('passed', 0)} passed {p.get('failed', 0)} failed; {len(problems)} problem(s){na}")
 PY
 python3 -c "import json,sys; sys.exit(0 if json.load(open('$OUT'))['passed'] else 1)"

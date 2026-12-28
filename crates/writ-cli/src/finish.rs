@@ -635,11 +635,16 @@ pub fn print_shared_open(plan: &FinishPlan, strict: bool) {
             .iter()
             .filter(|f| !plan.held.iter().any(|(p, _)| *p == f.path))
         {
+            // Finding 311: a merge of the done specs is named as such.
+            let at = if f.held_merge {
+                "the done specs' merged content".to_string()
+            } else {
+                format!("spec {}'s sealed content", f.spec_id)
+            };
             println!(
-                "  {}  {} committed at spec {}'s sealed content; {} sealed it later, and that stays uncommitted",
+                "  {}  {} committed at {at}; {} sealed it later, and that stays uncommitted",
                 "·".yellow(),
                 f.path,
-                f.spec_id,
                 open(f)
             );
         }

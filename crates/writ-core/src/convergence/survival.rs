@@ -16,6 +16,9 @@
 //! "appears in order" means "kept by a longest common subsequence".
 
 use std::collections::{HashMap, HashSet};
+
+/// Finding 308: line counts keyed by line, with the diff's fast hasher.
+pub type LineCounts<'a> = crate::diff::LineMap<&'a str, usize>;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -283,8 +286,8 @@ pub fn lost_additions(base: &str, side: &str, merged: &str, covered: &[BaseSpan]
     content_gone(candidates, &s, &counts(m.iter().copied()))
 }
 
-fn counts<'a>(lines: impl IntoIterator<Item = &'a str>) -> HashMap<&'a str, usize> {
-    let mut out = HashMap::new();
+fn counts<'a>(lines: impl IntoIterator<Item = &'a str>) -> LineCounts<'a> {
+    let mut out = LineCounts::default();
     for l in lines {
         *out.entry(l).or_insert(0) += 1;
     }
@@ -296,12 +299,12 @@ fn counts<'a>(lines: impl IntoIterator<Item = &'a str>) -> HashMap<&'a str, usiz
 /// into `src` that the positional alignment dropped), keep only as many per
 /// content as the output is short of: `count(src) - count(output)`, the
 /// later occurrences first counted as surviving. Ascending.
-fn content_gone(candidates: Vec<usize>, src: &[&str], out: &HashMap<&str, usize>) -> Vec<usize> {
+fn content_gone(candidates: Vec<usize>, src: &[&str], out: &LineCounts<'_>) -> Vec<usize> {
     if candidates.is_empty() {
         return candidates;
     }
     let src_counts = counts(src.iter().copied());
-    let mut deficit: HashMap<&str, usize> = src_counts
+    let mut deficit: LineCounts<'_> = src_counts
         .iter()
         .map(|(&l, &n)| (l, n.saturating_sub(out.get(l).copied().unwrap_or(0))))
         .collect();
@@ -369,7 +372,7 @@ pub fn merge_losses(
 ///
 /// Counted per copy: a line the seal kept one copy of but removed another
 /// (common text like `None` or `} else {`) counts once per removed copy.
-pub fn informed_removals<'a>(old: &'a str, new: &str) -> HashMap<&'a str, usize> {
+pub fn informed_removals<'a>(old: &'a str, new: &str) -> LineCounts<'a> {
     let kept = counts(new.lines());
     counts(old.lines())
         .into_iter()
@@ -455,7 +458,7 @@ pub fn resurrections(
     for (remover, ancestor, descendant) in descents {
         let removed = informed_removals(ancestor, descendant);
         let kept = counts(descendant.lines());
-        let mut excess: HashMap<&str, usize> = HashMap::new();
+        let mut excess: LineCounts<'_> = LineCounts::default();
         for (line, _) in removed {
             let others: usize = sides
                 .iter()
@@ -492,12 +495,112 @@ pub fn resurrections(
 
 /// Lines `version` added relative to `base`: `(0-based index in version, text)`.
 pub fn additions<'a>(base: &str, version: &'a str) -> Vec<(usize, &'a str)> {
+    // Finding 308: one full run asked for the same (base, version) pair
+    // again for 38% of its calls; the answer is kept by content.
+    let key = AdditionsKey::of(base, version);
+    if let Some(hit) = ADDITIONS.with(|m| m.borrow_mut().get(&key)) {
+        return hit
+            .iter()
+            .map(|&(j, s, e)| (j as usize, &version[s as usize..e as usize]))
+            .collect();
+    }
     let (b, v) = (split_lines(base), split_lines(version));
-    hunks(&b, &v)
+    let out: Vec<(usize, &'a str)> = hunks(&b, &v)
         .into_iter()
         .flat_map(|h| h.inserted)
         .map(|j| (j, v[j]))
-        .collect()
+        .collect();
+    let start = version.as_ptr() as usize;
+    let spans: Vec<(u32, u32, u32)> = out
+        .iter()
+        .map(|&(j, l)| {
+            let s = l.as_ptr() as usize - start;
+            (j as u32, s as u32, (s + l.len()) as u32)
+        })
+        .collect();
+    // Versions past 4 GiB do not fit the spans; they are not kept.
+    if version.len() <= u32::MAX as usize {
+        ADDITIONS.with(|m| m.borrow_mut().put(key, spans));
+    }
+    out
+}
+
+/// Finding 308: the [`additions`] memo's key: both texts by BLAKE3, so
+/// two different pairs cannot share an answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct AdditionsKey([u8; 32], [u8; 32]);
+
+impl AdditionsKey {
+    fn of(base: &str, version: &str) -> Self {
+        Self(
+            *blake3::hash(base.as_bytes()).as_bytes(),
+            *blake3::hash(version.as_bytes()).as_bytes(),
+        )
+    }
+}
+
+/// The most the [`additions`] memo holds, in bytes of kept answers (CC's
+/// bound: a store of many large versions must not turn it into a memory
+/// regression). Least recently used answers go first.
+const ADDITIONS_CAP_BYTES: usize = 64 * 1024 * 1024;
+
+/// A bounded least recently used map from a pair to its additions, kept
+/// as (index, start, end) spans into the version.
+#[derive(Default)]
+struct AdditionsMemo {
+    map: HashMap<AdditionsKey, (std::rc::Rc<Vec<(u32, u32, u32)>>, u64)>,
+    bytes: usize,
+    tick: u64,
+    cap: usize,
+}
+
+impl AdditionsMemo {
+    fn entry_bytes(spans: &[(u32, u32, u32)]) -> usize {
+        std::mem::size_of_val(spans) + 96
+    }
+
+    fn get(&mut self, key: &AdditionsKey) -> Option<std::rc::Rc<Vec<(u32, u32, u32)>>> {
+        self.tick += 1;
+        let tick = self.tick;
+        self.map.get_mut(key).map(|(v, t)| {
+            *t = tick;
+            v.clone()
+        })
+    }
+
+    fn put(&mut self, key: AdditionsKey, spans: Vec<(u32, u32, u32)>) {
+        let cap = if self.cap == 0 {
+            ADDITIONS_CAP_BYTES
+        } else {
+            self.cap
+        };
+        let size = Self::entry_bytes(&spans);
+        if size > cap {
+            return;
+        }
+        while self.bytes + size > cap {
+            let Some(oldest) = self
+                .map
+                .iter()
+                .min_by_key(|(_, (_, t))| *t)
+                .map(|(k, _)| *k)
+            else {
+                break;
+            };
+            if let Some((v, _)) = self.map.remove(&oldest) {
+                self.bytes -= Self::entry_bytes(&v);
+            }
+        }
+        self.tick += 1;
+        self.bytes += size;
+        if let Some((old, _)) = self.map.insert(key, (std::rc::Rc::new(spans), self.tick)) {
+            self.bytes -= Self::entry_bytes(&old);
+        }
+    }
+}
+
+thread_local! {
+    static ADDITIONS: std::cell::RefCell<AdditionsMemo> = Default::default();
 }
 
 /// The latest of an earlier spec's seals of a file that a later version
@@ -590,7 +693,7 @@ pub fn anchor_seal(base: &str, first_old: &str, versions: &[&str], later: &str) 
 pub struct SealStep<'a> {
     pub adds: HashSet<&'a str>,
     pub removed: Vec<&'a str>,
-    pub kept: HashMap<&'a str, usize>,
+    pub kept: LineCounts<'a>,
     /// Every other distinctive line of the sealed version (not blank, not
     /// in the path's genesis, not added by this step): what else had
     /// entered the file by then.
@@ -623,8 +726,8 @@ impl<'a> SealStep<'a> {
     /// again. Same result as [`Self::all`].
     pub fn all_with_counts(
         steps: &[(&'a str, &'a str)],
-        before: &[&HashMap<&'a str, usize>],
-        kept: &[&HashMap<&'a str, usize>],
+        before: &[&LineCounts<'a>],
+        kept: &[&LineCounts<'a>],
         in_base: &HashSet<&str>,
         genesis: Option<&HashSet<&str>>,
     ) -> Vec<Self> {
@@ -640,8 +743,8 @@ impl<'a> SealStep<'a> {
     /// One step from its sealed text and the line counts of both sides.
     fn one(
         new: &'a str,
-        before: &HashMap<&'a str, usize>,
-        kept: HashMap<&'a str, usize>,
+        before: &LineCounts<'a>,
+        kept: LineCounts<'a>,
         in_base: &HashSet<&str>,
         genesis: &HashSet<&str>,
     ) -> Self {
@@ -694,12 +797,12 @@ fn note_step_build() {
 /// per step that added it.
 struct StepsSeen<'s, 'a, 'h> {
     steps: &'s [SealStep<'a>],
-    have: &'h HashMap<&'h str, usize>,
+    have: &'h LineCounts<'h>,
     memo: Vec<std::cell::OnceCell<(usize, bool)>>,
 }
 
 impl<'s, 'a, 'h> StepsSeen<'s, 'a, 'h> {
-    fn new(steps: &'s [SealStep<'a>], have: &'h HashMap<&'h str, usize>) -> Self {
+    fn new(steps: &'s [SealStep<'a>], have: &'h LineCounts<'h>) -> Self {
         Self {
             steps,
             have,
@@ -830,7 +933,7 @@ pub fn saw_addition_since(
 }
 
 /// [`saw_addition`] over precomputed steps and the version's line counts.
-pub fn saw_addition_in(have: &HashMap<&str, usize>, line: &str, steps: &[SealStep<'_>]) -> bool {
+pub fn saw_addition_in(have: &LineCounts<'_>, line: &str, steps: &[SealStep<'_>]) -> bool {
     let mut ours = false;
     for step in steps.iter().filter(|s| s.adds.contains(line)) {
         ours = true;
@@ -1084,7 +1187,7 @@ pub fn own_line_loss_excused(
     let mut candidates: Vec<usize> = Vec::new();
     // Lines this seal adds relative to the spec's last version, per copy:
     // the evidence for allowance (c).
-    let mut added_now: HashMap<&str, usize> = HashMap::new();
+    let mut added_now: LineCounts<'_> = LineCounts::default();
     for hunk in hunks(&last, &n) {
         for &j in &hunk.inserted {
             *added_now.entry(n[j]).or_insert(0) += 1;
@@ -1547,10 +1650,10 @@ struct PathEvent<'a> {
 struct PathShared<'e> {
     events: &'e [PathEvent<'e>],
     /// Each event's sealed version, as line counts.
-    counts: std::cell::OnceCell<Vec<HashMap<&'e str, usize>>>,
+    counts: std::cell::OnceCell<Vec<LineCounts<'e>>>,
     /// Each event's removed lines per copy ([`informed_removals`] of its
     /// recorded base and version); `None` without a recorded base.
-    removals: std::cell::OnceCell<Vec<Option<HashMap<&'e str, usize>>>>,
+    removals: std::cell::OnceCell<Vec<Option<LineCounts<'e>>>>,
 }
 
 impl<'e> PathShared<'e> {
@@ -1562,12 +1665,12 @@ impl<'e> PathShared<'e> {
         }
     }
 
-    fn counts(&self) -> &Vec<HashMap<&'e str, usize>> {
+    fn counts(&self) -> &Vec<LineCounts<'e>> {
         self.counts
             .get_or_init(|| self.events.iter().map(|e| counts(e.new.lines())).collect())
     }
 
-    fn removals(&self) -> &Vec<Option<HashMap<&'e str, usize>>> {
+    fn removals(&self) -> &Vec<Option<LineCounts<'e>>> {
         self.removals.get_or_init(|| {
             // Finding 214: `informed_removals(old, new)` from the per event
             // counts; a recorded base that is another event's sealed text
@@ -1593,7 +1696,7 @@ impl<'e> PathShared<'e> {
                             &own
                         }
                     };
-                    let r: HashMap<&'e str, usize> = before
+                    let r: LineCounts<'e> = before
                         .iter()
                         .filter_map(|(l, n)| {
                             let gone = n.saturating_sub(kept.get(l).copied().unwrap_or(0));
@@ -1755,7 +1858,7 @@ pub fn move_check(
                 full: true,
             };
         }
-        let mut pool: HashMap<&str, usize> = HashMap::new();
+        let mut pool: LineCounts<'_> = LineCounts::default();
         for a in &added {
             *pool.entry(a.as_str()).or_insert(0) += 1;
         }
@@ -2591,13 +2694,13 @@ fn audit_file(
         .map(|(i, _)| i)
         .collect();
     let base_counts = counts(base.lines());
-    let before: Vec<&HashMap<&str, usize>> = (0..own_idx.len())
+    let before: Vec<&LineCounts<'_>> = (0..own_idx.len())
         .map(|k| match k {
             0 => &base_counts,
             _ => &event_counts_all[own_idx[k - 1]],
         })
         .collect();
-    let kept: Vec<&HashMap<&str, usize>> = own_idx.iter().map(|&i| &event_counts_all[i]).collect();
+    let kept: Vec<&LineCounts<'_>> = own_idx.iter().map(|&i| &event_counts_all[i]).collect();
     let steps = SealStep::all_with_counts(&steps, &before, &kept, &in_base, Some(&genesis));
     // Which own seal added each distinctive text (the latest that did).
     let mut adder: HashMap<&str, &str> = HashMap::new();
@@ -2637,9 +2740,9 @@ fn audit_file(
         *file.earlier.entry(by.to_string()).or_default() += 1;
     }
     file.checked += kept.len();
-    let mut relied: HashMap<&str, usize> = HashMap::new();
+    let mut relied: LineCounts<'_> = LineCounts::default();
     {
-        let mut kc: HashMap<&str, usize> = HashMap::new();
+        let mut kc: LineCounts<'_> = LineCounts::default();
         for &i in &kept {
             *kc.entry(version_lines[i]).or_default() += 1;
         }
@@ -2867,12 +2970,7 @@ fn audit_file(
 
     // Later removals by any seal: informed (base held the line), per copy.
     // (event index, seal, its line counts, lines it removed per copy)
-    type Remover<'s, 'l> = (
-        usize,
-        &'s Seal,
-        &'l HashMap<&'l str, usize>,
-        HashMap<&'l str, usize>,
-    );
+    type Remover<'s, 'l> = (usize, &'s Seal, &'l LineCounts<'l>, LineCounts<'l>);
     let mut removers: Vec<Remover> = events
         .iter()
         .zip(event_counts())
@@ -4746,10 +4844,9 @@ mod tests {
             let in_base: HashSet<&str> = base.lines().collect();
             let genesis: HashSet<&str> = genesis_text.lines().collect();
             let check = RemoverCheck::new(&steps, &in_base, &genesis);
-            let before: Vec<HashMap<&str, usize>> =
+            let before: Vec<LineCounts<'_>> =
                 steps.iter().map(|(p, _)| counts(p.lines())).collect();
-            let kept: Vec<HashMap<&str, usize>> =
-                steps.iter().map(|(_, n)| counts(n.lines())).collect();
+            let kept: Vec<LineCounts<'_>> = steps.iter().map(|(_, n)| counts(n.lines())).collect();
             let a = SealStep::all(&steps, &in_base, Some(&genesis));
             let b = SealStep::all_with_counts(
                 &steps,
@@ -5499,5 +5596,116 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["sa", "sb"]
         );
+    }
+
+    /// Finding 308: the additions memo holds at most its cap, drops the
+    /// least recently used answer first, and a hit gives the same answer
+    /// as computing it.
+    #[test]
+    fn f308_additions_memo_is_bounded_and_least_recently_used() {
+        let key = |n: u8| AdditionsKey([n; 32], [n; 32]);
+        let spans = |n: usize| vec![(0u32, 0u32, 1u32); n];
+        let one = AdditionsMemo::entry_bytes(&spans(100));
+        let mut m = AdditionsMemo {
+            cap: one * 3,
+            ..Default::default()
+        };
+        m.put(key(1), spans(100));
+        m.put(key(2), spans(100));
+        m.put(key(3), spans(100));
+        assert!(m.get(&key(1)).is_some()); // 1 is now the most recent
+        m.put(key(4), spans(100)); // evicts 2, the least recently used
+        assert!(m.bytes <= m.cap, "{} > {}", m.bytes, m.cap);
+        assert!(m.get(&key(2)).is_none());
+        for k in [1, 3, 4] {
+            assert!(m.get(&key(k)).is_some(), "{k}");
+        }
+        // An answer larger than the cap is never kept.
+        m.put(key(5), spans(1000));
+        assert!(m.get(&key(5)).is_none());
+        assert!(m.bytes <= m.cap);
+        // Asked twice, additions gives the same answer (the second from
+        // the memo), on text with repeated lines.
+        let base = "a\nb\n\nb\na\n";
+        let version = "a\nb\nx\n\nb\nb\na\ny\n";
+        let first = additions(base, version);
+        assert_eq!(additions(base, version), first);
+        assert_eq!(
+            first.iter().map(|(_, l)| *l).collect::<Vec<_>>(),
+            ["x", "b", "y"]
+        );
+    }
+
+    /// Finding 308: `additions` on every distinct (old, new) pair a store's
+    /// seals recorded equals the reference (the inserted lines of the
+    /// untrimmed diff), asked twice so a cached answer is checked too. Run
+    /// on a copy of a real store: `WRIT_308_STORE=<checkout> cargo test
+    /// -p writ-core --all-features f308_store -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "needs WRIT_308_STORE, a copy of a real store"]
+    fn f308_store_additions_match_the_reference() {
+        let Some(root) = std::env::var_os("WRIT_308_STORE") else {
+            return;
+        };
+        let repo = crate::Repository::open(std::path::Path::new(&root)).unwrap();
+        let mut pairs: HashSet<(Option<String>, String)> = HashSet::new();
+        for entry in std::fs::read_dir(repo.writ_dir().join("seals"))
+            .unwrap()
+            .flatten()
+        {
+            let Ok(bytes) = std::fs::read(entry.path()) else {
+                continue;
+            };
+            let Ok(seal) = serde_json::from_slice::<Seal>(&bytes) else {
+                continue;
+            };
+            for c in seal.changes {
+                if let Some(n) = c.new_hash {
+                    pairs.insert((c.old_hash, n));
+                }
+            }
+        }
+        let text = |h: &str| -> Option<String> {
+            let b = repo.object_content(h).ok()?;
+            (!crate::diff::is_binary(&b)).then(|| String::from_utf8_lossy(&b).into_owned())
+        };
+        let (mut checked, mut differ, mut moved) = (0usize, 0usize, 0usize);
+        for (old, new) in &pairs {
+            let Some(n) = text(new) else { continue };
+            let o = match old {
+                Some(h) => match text(h) {
+                    Some(t) => t,
+                    None => continue,
+                },
+                None => String::new(),
+            };
+            let (ol, nl) = (split_lines(&o), split_lines(&n));
+            let want: Vec<(usize, &str)> = crate::diff::diff_ops_reference(&ol, &nl)
+                .into_iter()
+                .filter_map(|op| match op {
+                    crate::diff::EditOp::Insert(j) => Some((j, nl[j])),
+                    _ => None,
+                })
+                .collect();
+            let mut want_content: Vec<&str> = want.iter().map(|(_, l)| *l).collect();
+            want_content.sort_unstable();
+            for _ in 0..2 {
+                let got = additions(&o, &n);
+                if got != want {
+                    moved += 1;
+                }
+                let mut c: Vec<&str> = got.iter().map(|(_, l)| *l).collect();
+                c.sort_unstable();
+                if c != want_content || got.len() != want.len() {
+                    differ += 1;
+                }
+            }
+            checked += 1;
+        }
+        eprintln!(
+            "f308: {checked} distinct pairs checked; {differ} differ in content, {moved} name a different one of equal lines"
+        );
+        assert!(checked > 0);
+        assert_eq!((differ, moved), (0, 0));
     }
 }

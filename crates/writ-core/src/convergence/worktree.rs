@@ -368,13 +368,29 @@ fn merge_path(p: &FoldPath) -> Result<Option<String>, Vec<(usize, usize)>> {
         (Some(_), None, Some(_)) | (Some(_), Some(_), None) => Err(whole()),
         (b, Some(l), Some(r)) => match three_way_merge(b.as_deref().unwrap_or(""), l, r) {
             FileMergeResult::Clean(m) => Ok(Some(m)),
-            FileMergeResult::Conflict(regions) => Err(regions
-                .iter()
-                .map(|r| {
-                    let a = r.base_start.max(1);
-                    (a, a + r.base_lines.len().max(1) - 1)
-                })
-                .collect()),
+            FileMergeResult::Conflict(regions) => {
+                let base_text = b.as_deref().unwrap_or("");
+                let total = base_text.lines().count();
+                Err(regions
+                    .iter()
+                    .map(|g| {
+                        // Finding 316: a region past the base's last line with
+                        // no base lines is the file's last lines, replaced
+                        // differently on both sides (the merge sees both
+                        // deleting them and appending): name those lines, not
+                        // the line after the end.
+                        if g.base_lines.is_empty() && g.base_start > total && total > 0 {
+                            let k =
+                                trailing_deleted(base_text, l).min(trailing_deleted(base_text, r));
+                            if k > 0 {
+                                return (total - k + 1, total);
+                            }
+                        }
+                        let a = g.base_start.max(1);
+                        (a, a + g.base_lines.len().max(1) - 1)
+                    })
+                    .collect())
+            }
         },
         // Both absent cannot differ; base absent and one side absent was
         // handled by `left == base` or `right == base`.
@@ -582,6 +598,20 @@ pub fn resolve_both_inserted(p: &FoldPath, left_first: bool) -> Option<(String, 
     // The fold's survival check then confirms both sides' lines are in it.
     let content = super::rebuild_with_resolutions(b, l, r, &regions, &res);
     Some((content, at))
+}
+
+/// Finding 316: how many of `base`'s last lines `side` deleted (a run of
+/// deleted base lines ending at the base's last line).
+fn trailing_deleted(base: &str, side: &str) -> usize {
+    let b: Vec<&str> = base.lines().collect();
+    let s: Vec<&str> = side.lines().collect();
+    let mut gone = vec![false; b.len()];
+    for op in crate::diff::diff_ops(&b, &s) {
+        if let crate::diff::EditOp::Delete(o) = op {
+            gone[o] = true;
+        }
+    }
+    gone.iter().rev().take_while(|g| **g).count()
 }
 
 /// Fold one worktree (slice 1: no region resolution, no escalation).
@@ -2161,5 +2191,67 @@ mod tests {
             .replace("line 2\n", "line 2\nwt a\n")
             .replace("line 8\n", "wt 8\n");
         assert!(skipped(fp(&base, &l, &r), true), "mixed");
+    }
+
+    /// The conflict region of one path, as the skip line names it.
+    fn region_of(base: &str, left: &str, right: &str) -> Vec<(String, usize, usize)> {
+        let out = fold_worktree(&input(vec![(
+            "f.txt",
+            FoldPath {
+                base: s(base),
+                left: s(left),
+                right: s(right),
+            },
+        )]));
+        match out {
+            FoldOutcome::Skipped(Skip {
+                reason: SkipReason::Conflict { regions },
+                ..
+            }) => regions,
+            other => panic!("conflict expected, got {other:?}"),
+        }
+    }
+
+    /// Finding 316: the same line changed differently in main and the
+    /// worktree is named by its own number, the last line included (it read
+    /// one past the end), in a one line file, and with or without a
+    /// trailing newline.
+    #[test]
+    fn f316_a_conflict_names_the_changed_line_the_last_one_included() {
+        let base = lines(5);
+        for k in 1..=5 {
+            let l = base.replace(&format!("line {k}\n"), "main\n");
+            let r = base.replace(&format!("line {k}\n"), "worktree\n");
+            assert_eq!(
+                region_of(&base, &l, &r),
+                vec![("f.txt".to_string(), k, k)],
+                "line {k}"
+            );
+        }
+        // A one line file.
+        assert_eq!(
+            region_of("only\n", "main\n", "worktree\n"),
+            vec![("f.txt".to_string(), 1, 1)]
+        );
+        // A two line file, the last line (Bri's README shape).
+        assert_eq!(
+            region_of("a\nb\n", "a\nmain\n", "a\nworktree\n"),
+            vec![("f.txt".to_string(), 2, 2)]
+        );
+        // No trailing newline anywhere.
+        assert_eq!(
+            region_of("a\nb\nc", "a\nb\nmain", "a\nb\nworktree"),
+            vec![("f.txt".to_string(), 3, 3)]
+        );
+        // The base has no trailing newline and both sides add one while
+        // changing the last line differently.
+        assert_eq!(
+            region_of("a\nb", "a\nmain\n", "a\nworktree\n"),
+            vec![("f.txt".to_string(), 2, 2)]
+        );
+        // The last two lines replaced on both sides: lines 4 to 5.
+        let l = base.replace("line 4\nline 5\n", "m4\nm5\n");
+        let r = base.replace("line 4\nline 5\n", "w4\nw5\n");
+        assert_eq!(region_of(&base, &l, &r), vec![("f.txt".to_string(), 4, 5)]);
     }
 }

@@ -3710,12 +3710,20 @@ fn cmd_seal(
 
     let mut left_out_scope: Option<SealScope> = None;
     let named_paths = paths.clone();
+    // Finding 310: each named path's newest spec seal before this one, to
+    // name the source of a reattribution.
+    let sources: Vec<(String, writ_core::repo::PathSeal)> = named_paths
+        .iter()
+        .flatten()
+        .filter_map(|p| repo.newest_spec_seal_of(p).map(|n| (p.clone(), n)))
+        .collect();
+    let spec_named = spec_id.clone();
     let refused = |e: WritError| -> Box<dyn std::error::Error> {
         exit_if_committed(&repo, &e, summary, named_paths.as_deref());
         e.into()
     };
     let (seal, conflict_warning) = if let Some(paths) = paths {
-        match repo.seal_paths(
+        match repo.seal_paths_reattributing(
             agent,
             summary.to_string(),
             spec_id,
@@ -3732,6 +3740,21 @@ fn cmd_seal(
             // error: only files that exist and have no unsealed change are
             // "already clear".
             Err(WritError::NothingToSeal) if paths.iter().all(|p| cwd.join(p).is_file()) => {
+                // Finding 310: with --spec, clear only when each path's
+                // newest seal is already on that spec (finding 114).
+                let clear = spec_named.as_deref().is_none_or(|sid| {
+                    paths
+                        .iter()
+                        .all(|p| sources.iter().any(|(sp, n)| sp == p && n.spec_id == sid))
+                });
+                if !clear {
+                    eprintln!(
+                        "nothing to seal: none of {} has unsealed changes, and no other spec's newest seal holds them; nothing was sealed under {}",
+                        paths.join(", "),
+                        spec_named.as_deref().unwrap_or_default()
+                    );
+                    process::exit(1);
+                }
                 println!(
                     "nothing to seal: none of {} has unsealed changes; the state is already clear",
                     paths.join(", ")
@@ -3801,6 +3824,23 @@ fn cmd_seal(
         seal.id[..12].cyan(),
         spec_slug_display
     );
+    // Finding 310: a reattribution says where the content came from.
+    if let Some(sid) = seal.spec_id.as_deref() {
+        for c in seal.changes.iter().filter(|c| c.old_hash == c.new_hash) {
+            if let Some((_, n)) = sources
+                .iter()
+                .find(|(p, n)| *p == c.path && n.spec_id != sid)
+            {
+                println!(
+                    "  sealed {} under {sid}: same content as seal {} (spec {}) for {}",
+                    &seal.id[..12],
+                    &n.seal_id[..n.seal_id.len().min(12)],
+                    n.spec_id,
+                    c.path
+                );
+            }
+        }
+    }
     // Finding 102: an override is stated, with who else worked on the file.
     for ctx in &seal.override_context {
         println!(

@@ -4,13 +4,22 @@ Writ can be installed through several package managers. Choose whichever fits yo
 
 ## Python (PyPI)
 
-The fastest way to get started. Installs both the CLI and the Python SDK.
+The fastest way to get started. The package holds both the CLI and the Python SDK.
 
 ```bash
+pipx install writ-vcs
+```
+
+`pipx` installs writ as a tool in its own environment and puts the `writ` command on your PATH. A stock Ubuntu 24.04 has no `pip` at all and refuses `pip install` outside a virtual environment (PEP 668); `sudo apt install pipx`, then `pipx ensurepath` and a new shell, gets past both. On a Mac, `brew install pipx`.
+
+For the Python SDK, or inside a virtual environment, use pip:
+
+```bash
+python3 -m venv .venv && . .venv/bin/activate
 pip install writ-vcs
 ```
 
-After installation, the `writ` command is available in your terminal and `import writ` works in Python.
+Either way the `writ` command is available in your terminal; with the pip install, `import writ` works in that environment too.
 
 ## Rust (Cargo)
 

@@ -27,7 +27,7 @@ Writ works alongside git, not instead of it. One `writ init` and agents get ever
 Your agents work in the same codebase. Same files. Same time. Different tasks. Their work overlaps. Writ brings those changes together, at the agentic level, before reaching git.
 
 ```bash
-pip install writ-vcs
+pipx install writ-vcs
 ```
 
 ```bash
@@ -189,8 +189,10 @@ writ spec done                      Mark task complete (auto-scoped)
 ## Install
 
 ```bash
-pip install writ-vcs
+pipx install writ-vcs
 ```
+
+`pipx` gives writ its own environment and puts the `writ` command on your PATH, which is what a stock Linux or macOS Python expects for a tool. If you do not have pipx, `sudo apt install pipx` on Ubuntu or `brew install pipx` on a Mac, then `pipx ensurepath` and open a new shell. In a virtual environment, `pip install writ-vcs` works the same way and also installs the Python SDK. On a Mac or Linux with Homebrew, `brew install andrew-garfield101/writ/writ` installs the CLI alone.
 
 Or build from source:
 

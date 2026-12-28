@@ -6,7 +6,7 @@ that goes beyond what `git commit` provides.
 
 ## Prerequisites
 
-- `writ` CLI installed (`pip install writ-vcs` or `cargo install --path crates/writ-cli`)
+- `writ` CLI installed (`pipx install writ-vcs` or `cargo install --path crates/writ-cli`)
 - A terminal
 
 ## Setup

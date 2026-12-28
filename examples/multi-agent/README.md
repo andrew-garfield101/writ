@@ -7,9 +7,9 @@ function additions, and flagging true incompatibilities.
 
 ## Prerequisites
 
-- `writ` CLI installed (`pip install writ-vcs` or `cargo install --path crates/writ-cli`)
+- `writ` CLI installed (`pipx install writ-vcs` or `cargo install --path crates/writ-cli`)
 - Python 3.8+ (for the demo script)
-- `pip install writ-vcs` (for Python bindings)
+- `pip install writ-vcs` in a virtual environment (for Python bindings)
 
 ## Quick Start
 

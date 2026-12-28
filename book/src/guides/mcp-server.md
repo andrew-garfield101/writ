@@ -153,9 +153,9 @@ Each layer reinforces the others. Instructions tell agents what to do. Slash com
 The MCP server ships with every writ installation method:
 
 ```bash
-pip install writ-vcs        # includes writ mcp-serve
-cargo install writ-vcs      # includes writ mcp-serve
-brew install writ            # includes writ mcp-serve
+pipx install writ-vcs                        # includes writ mcp-serve
+cargo install --path crates/writ-cli         # from a clone; includes writ mcp-serve
+brew install andrew-garfield101/writ/writ    # includes writ mcp-serve
 ```
 
 Single binary. No runtime dependencies. `writ mcp-serve` just works.

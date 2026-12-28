@@ -771,3 +771,47 @@ fn d6_a_live_skip_is_info_and_held_specs_do_not_wait_for_finish() {
         "the worktree's spec sw is not counted as waiting"
     );
 }
+
+/// Finding 305: inside one worktree, spec sb deletes a line spec sa added
+/// (sb's seal held it in its recorded base): an informed removal, so the
+/// fold folds, without the line, instead of skipping the worktree.
+#[test]
+fn f305_an_informed_removal_inside_one_worktree_folds() {
+    let f = fixture();
+    let wt = Repository::discover(&f.wt).unwrap();
+    let seal = |spec: &str, who: &str, text: &str| {
+        fs::write(f.wt.join("f.txt"), text).unwrap();
+        wt.seal_paths(
+            agent(who),
+            format!("{spec} work"),
+            Some(spec.into()),
+            TaskStatus::InProgress,
+            Verification::default(),
+            &["f.txt".to_string()],
+            false,
+        )
+        .unwrap();
+    };
+    for s in ["sa", "sb"] {
+        wt.add_spec(&Spec::new(s.into(), s.into(), String::new()))
+            .unwrap();
+    }
+    seal(
+        "sa",
+        "a",
+        &lines(10).replace("line 5\n", "line 5\nadded by sa\n"),
+    );
+    wt.mark_spec_done("sa", Some("done".into())).unwrap();
+    seal("sb", "b", &lines(10));
+    wt.mark_spec_done("sb", Some("done".into())).unwrap();
+    let main = Repository::open(&f.main).unwrap();
+    let plan = plan_worktree_fold(&main, &workspace(&f)).unwrap().unwrap();
+    match &plan.outcome {
+        // The worktree's net change to f.txt is none: nothing to fold.
+        FoldOutcome::Unchanged => {}
+        FoldOutcome::Folded { files } => {
+            assert!(!files["f.txt"].as_deref().unwrap().contains("added by sa"));
+        }
+        FoldOutcome::Skipped(k) => panic!("305: an informed removal is not a loss: {}", k.line()),
+    }
+}

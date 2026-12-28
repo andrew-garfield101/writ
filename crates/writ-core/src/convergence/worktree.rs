@@ -539,6 +539,28 @@ pub fn main_seal_changing(repo: &crate::Repository, paths: &[String]) -> Option<
     None
 }
 
+/// Finding 305: the lines each fold spec's side may lack because another
+/// fold spec's seal removed them while its recorded base held them (the
+/// informed removal rule survival uses, [`super::survival::informed_removals`]).
+/// `changes`: each fold seal's (spec, recorded old version, sealed version)
+/// of one path, in seal order; `specs`: the fold specs with a side on it.
+pub fn excused_by_seals(
+    changes: &[(String, String, String)],
+    specs: &[String],
+) -> HashMap<String, HashMap<String, usize>> {
+    let mut out: HashMap<String, HashMap<String, usize>> = HashMap::new();
+    for (by, old, new) in changes {
+        let removed = super::survival::informed_removals(old, new);
+        for spec in specs.iter().filter(|s| *s != by) {
+            let e = out.entry(spec.clone()).or_default();
+            for (line, n) in &removed {
+                *e.entry((*line).to_string()).or_default() += n;
+            }
+        }
+    }
+    out
+}
+
 /// Workspaces of the store that are git worktrees, sorted.
 pub fn git_worktree_workspaces(repo: &crate::Repository) -> Vec<String> {
     let Ok(rd) = std::fs::read_dir(repo.writ_dir().join("workspaces")) else {
@@ -796,6 +818,24 @@ pub fn plan_worktree_fold_over(
             }
         }
         input.sides.insert(path.clone(), sides);
+        // Finding 305: a fold seal that removed a line its recorded base held
+        // removed it on purpose; another fold spec's side may lack it.
+        let mut changes: Vec<(String, String, String)> = Vec::new();
+        for seal in &fold_seals {
+            let Some(sp) = &seal.spec_id else { continue };
+            for c in seal.changes.iter().filter(|c| &c.path == path) {
+                let old = text(repo, c.old_hash.as_deref())?.unwrap_or_default();
+                let new = text(repo, c.new_hash.as_deref())?.unwrap_or_default();
+                changes.push((sp.clone(), old, new));
+            }
+        }
+        let specs_here: Vec<String> = spec_sides
+            .get(path)
+            .map(|m| m.keys().cloned().collect())
+            .unwrap_or_default();
+        input
+            .excused
+            .insert(path.clone(), excused_by_seals(&changes, &specs_here));
         input.paths.insert(
             path.clone(),
             FoldPath {
@@ -1444,5 +1484,61 @@ mod tests {
             let ca = fold(&fold(&main, &c), &a);
             assert_eq!(ab, ca, "case {case}: the order changed the result");
         }
+    }
+
+    /// Finding 305: only a removal whose recorded base held the line is
+    /// excused, and only for the other specs' sides; a line no seal removed
+    /// (or one removed by a seal whose base never held it) is still a loss.
+    #[test]
+    fn f305_only_informed_removals_by_another_spec_are_excused() {
+        let specs = vec!["sa".to_string(), "sb".to_string()];
+        let changes = vec![
+            (
+                "sa".to_string(),
+                "x\n".to_string(),
+                "x\nadded\n".to_string(),
+            ),
+            (
+                "sb".to_string(),
+                "x\nadded\n".to_string(),
+                "x\n".to_string(),
+            ),
+        ];
+        let ex = excused_by_seals(&changes, &specs);
+        assert_eq!(
+            ex["sa"].get("added"),
+            Some(&1),
+            "sb removed sa's line knowingly"
+        );
+        assert!(!ex.get("sb").is_some_and(|m| m.contains_key("added")));
+        // A seal whose base never held the line excuses nothing.
+        let stale = vec![("sb".to_string(), "x\n".to_string(), "x\n".to_string())];
+        assert!(excused_by_seals(&stale, &specs)
+            .get("sa")
+            .is_none_or(|m| m.is_empty()));
+        // Through the fold: sa's side holds a line the result lacks; with no
+        // excuse it is refused, with sb's informed removal it folds.
+        let base = "x\n".to_string();
+        let mut inp = input(vec![(
+            "f.txt",
+            FoldPath {
+                base: s(&base),
+                left: s(&base),
+                right: s("x\nmore\n"),
+            },
+        )]);
+        inp.sides
+            .get_mut("f.txt")
+            .unwrap()
+            .push(("sa".into(), "x\nadded\n".into()));
+        assert!(
+            matches!(fold_worktree(&inp), FoldOutcome::Skipped(_)),
+            "negative"
+        );
+        inp.excused.insert("f.txt".into(), ex);
+        assert!(
+            matches!(fold_worktree(&inp), FoldOutcome::Folded { .. }),
+            "positive"
+        );
     }
 }

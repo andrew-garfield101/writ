@@ -23,6 +23,7 @@ CHECK_IDS = {
     "left_out",
     "hook_killed",
     "seal_refused",
+    "worktree_unconverged",
 }
 FINDING_KEYS = {
     "check",

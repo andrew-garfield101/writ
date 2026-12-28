@@ -1028,3 +1028,78 @@ fn guard_a_pre_0_4_8_seal_still_verifies() {
         text(&ver)
     );
 }
+
+/// Finding 305: inside one worktree, spec sb deletes one of two lines spec
+/// sa sealed, on purpose: sb's seal held both in its recorded base and keeps
+/// the other, so it saw sa's work (survival's informed removal rule). The
+/// fold is not a loss: the worktree converges, HEAD lacks the removed line
+/// and keeps the other, survival is green and no finding names the line.
+#[test]
+fn f305_an_informed_removal_inside_one_worktree_converges() {
+    let p = Project::new("f305");
+    let wt = p.sibling("wt-r", "wt-r");
+    p.sealed_and_done(
+        &wt,
+        "ra",
+        "sa",
+        "a.txt",
+        &numbered("a", &[]).replace("a 5\n", "a 5\na 5 from sa\na 5 kept from sa\n"),
+    );
+    // sb's agent removes sa's line on purpose: the seal records the removal
+    // (`--allow-removals`, the override a person or agent uses for it).
+    p.ok(
+        &wt,
+        Some("rb"),
+        &["spec", "add", "--id", "sb", "--title", "sb", "--claim"],
+    );
+    write(
+        &wt.join("a.txt"),
+        &numbered("a", &[]).replace("a 5\n", "a 5\na 5 kept from sa\n"),
+    );
+    p.ok(
+        &wt,
+        Some("rb"),
+        &[
+            "seal",
+            "-s",
+            "remove sa's line",
+            "--agent",
+            "rb",
+            "--spec",
+            "sb",
+            "--paths",
+            "a.txt",
+            "--allow-removals",
+            "a.txt",
+        ],
+    );
+    p.done(&wt, "rb", "sb");
+    let out = p.finish();
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let mut f = Failures::default();
+    f.check(out.status.success(), || {
+        format!("305: finish exits 0:\n{}", text(&out))
+    });
+    let line = "  ✓ worktree wt-r (../wt-r): committed what it sealed (a.txt)";
+    f.check(stdout.lines().any(|l| l == line), || {
+        format!("305: {line:?}\n{stdout}")
+    });
+    let head = p.head_file("a.txt");
+    f.check(
+        !head.contains("a 5 from sa\n") && head.contains("a 5 kept from sa\n"),
+        || format!("305: HEAD lacks the removed line and keeps the other:\n{head}"),
+    );
+    let doc = p.writ(&p.main, None, &["doctor", "--survival", "--format", "json"]);
+    let v: Value = serde_json::from_slice(&doc.stdout).unwrap_or_default();
+    f.check(
+        v["survival"]
+            .as_str()
+            .is_some_and(|s| s.contains("survival green")),
+        || format!("305: survival green: {}", v["survival"]),
+    );
+    f.check(
+        !v["findings"].to_string().contains("a 5 from sa\\\""),
+        || format!("305: no finding names the removed line: {}", v["findings"]),
+    );
+    f.assert_none();
+}

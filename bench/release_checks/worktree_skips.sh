@@ -19,14 +19,18 @@
 #             main (303: the dry run names the same skip as the finish)
 #   retry     the commit fails with no git user, the retry names the fold (299)
 #   note      only a removed worktree: its note, exit 0
+#   305       inside one worktree, spec sb removes one of spec sa's two lines
+#             (another agent, --allow-removals) and keeps the other; before
+#             finding 305 finish skipped it ("would drop 1 sealed line(s)")
 #
 # Strings: worktree_fold_cli.rs (Bri) pins the conflict, live, Left out, block,
 # dry-run and closing lines used here. The unsealed and not-a-worktree lines
 # are not pinned there; they are the forms in convergence/worktree.rs
 # (SkipReason) as finish prints them, reviewed with Haris.
 #
-# FAILS ON 0.4.7 (0/12, fixture: `spec done` inside a worktree is "not a writ
-# repository" there). 12/12 on the 0.4.8 tree (main b376796 plus slice 2).
+# FAILS ON 0.4.7 (0/13, fixture: `spec done` inside a worktree is "not a writ
+# repository" there). 13/13 on the 0.4.8 tree (main b53ef01 plus slice 2 and fold-excused-305;
+# check 13 fails before 305 with the "would drop" skip).
 #
 # Usage: worktree_skips.sh [WRIT_BIN] [SCRATCH_DIR]
 set -uo pipefail
@@ -45,7 +49,7 @@ from pathlib import Path
 WRIT, D = os.environ["WRIT"], Path(os.environ["D"])
 HOME = D / "home"; HOME.mkdir(); (HOME / "empty-gitconfig").write_text("")
 fails = ran = 0
-DECLARED = 12
+DECLARED = 13
 
 def chk(name, ok, detail=""):
     global fails, ran
@@ -233,6 +237,25 @@ G_LINE = ("  ✓ worktree wt-g (../wt-g): its path is gone; committed what it se
 chk("11 note: a removed worktree folds with its note, finish exits 0, no closing skip line",
     rc == 0 and G_LINE in lines(o) and "skipped" not in e and "c 6 from wt-g" in p.head_file("c.txt"),
     f"rc={rc} stdout={o!r} stderr={e!r}")
+
+# --- 305: an informed removal inside one worktree folds ------------------------------
+p = P("f305"); r = p.sibling("wt-r")
+p.open(r, "ra", "sa")
+p.seal(r, "ra", "sa", "a.txt", numbered("a").replace("a 5\n", "a 5\na 5 from sa\na 5 kept from sa\n"))
+p.done(r, "ra", "sa")
+p.open(r, "rb", "sb")
+(r / "a.txt").write_text(numbered("a").replace("a 5\n", "a 5\na 5 kept from sa\n"))
+rc_s, o_s, e_s = w(r, "seal", "-s", "drop one", "--agent", "rb", "--spec", "sb", "--paths", "a.txt",
+                   "--allow-removals", "a.txt", agent="rb")
+assert rc_s == 0, o_s + e_s
+p.done(r, "rb", "sb")
+rc, o, e = p.finish("-y")
+a = p.head_file("a.txt")
+rs, so, se = w(p.main, "doctor", "--survival")
+chk("13 305: spec sb removes one of sa's lines inside wt-r (seal --allow-removals); finish folds it, exit 0, HEAD lacks the removed line and keeps the other, survival green and names no lost line",
+    rc == 0 and "  ✓ worktree wt-r (../wt-r): committed what it sealed (a.txt)" in lines(o)
+    and "a 5 from sa\n" not in a and "a 5 kept from sa\n" in a and rs == 0 and "survival green" in so + se
+    and "a 5 from sa" not in (so + se), f"rc={rc} stdout={o!r} a.txt={a!r} survival={(so + se)[:300]!r}")
 
 # --- guard -------------------------------------------------------------------------
 p = P("plain")

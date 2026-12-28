@@ -1034,6 +1034,12 @@ fn guard_a_pre_0_4_8_seal_still_verifies() {
 /// the other, so it saw sa's work (survival's informed removal rule). The
 /// fold is not a loss: the worktree converges, HEAD lacks the removed line
 /// and keeps the other, survival is green and no finding names the line.
+/// Ruling (CC, 2026-12-28): the fold excuses any informed removal (the
+/// remover's recorded base held the line); survival's gate at finish is
+/// stricter, since another spec's removal counts only when the remover's
+/// version shows it saw the adder's work. So removing another spec's ONLY
+/// added line folds but reads red at finish, as it does in main; this test
+/// uses the case both agree on (sb keeps one of sa's two lines).
 #[test]
 fn f305_an_informed_removal_inside_one_worktree_converges() {
     let p = Project::new("f305");

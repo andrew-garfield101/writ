@@ -13,7 +13,7 @@
 # if EVERY non-success job qualifies, so a real failure anywhere in the run
 # (a test, a timeout, a hang: all have a runner and steps) blocks the rerun and
 # stays red, and a run a person cancelled while queued (no annotation) stays
-# cancelled. At most 2 automatic reruns per run: attempt 3 is the last. Each
+# cancelled. At most 3 automatic reruns per run: attempt 4 is the last. Each
 # rerun is a new, visible attempt, and this workflow's log names the jobs.
 #
 # Release (sprint 12, 2026-12-27): the 0.4.7 dry run 51703471757 lost both
@@ -24,6 +24,11 @@
 # "not acquired" annotation, so it never qualifies. Jobs skipped because a
 # build was never acquired (wheels, Publish, GitHub Release) are `skipped`,
 # not counted, and run again after the rerun's builds pass.
+#
+# Cap 3 (2026-12-28, CC's option c): CI 52196337544 lost its macOS 3.12 leg
+# on attempts 1 to 3 in one evening window (00:38 to past 01:27 UTC), longer
+# than the 45 minutes two reruns cover; three cover about 60. A real failure
+# is still never rerun, so the cap only bounds runner minutes on a long outage.
 #
 # Runs from the default branch's copy of this file (workflow_run). Default
 # token only, no secrets: actions: write for rerun-failed-jobs, checks: read for
@@ -54,7 +59,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [ "$ATTEMPT" -ge 3 ]; then echo "attempt $ATTEMPT: no more automatic reruns"; exit 0; fi
+          if [ "$ATTEMPT" -ge 4 ]; then echo "attempt $ATTEMPT: no more automatic reruns"; exit 0; fi
           jobs=$(gh api "repos/$REPO/actions/runs/$RUN/attempts/$ATTEMPT/jobs?per_page=100")
           bad=$(jq -c '[.jobs[] | select(.conclusion != "success" and .conclusion != "skipped")]' <<<"$jobs")
           echo "non-success jobs: $(jq -r 'map(.name) | join(", ")' <<<"$bad")"

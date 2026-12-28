@@ -45,6 +45,13 @@ fn f267_worktree_state_lists_only_real_changes_and_seals_carry_origin() {
     );
     let wt = base.join("wt-one");
 
+    let schema = |dir: &Path| {
+        writ_core::migrate::RepoVersion::load(&dir.join(".writ"))
+            .unwrap()
+            .unwrap()
+            .schema_version
+    };
+    assert_eq!(schema(&main), 3, "a store with no worktree seal stays v3");
     let repo = Repository::discover(&wt).unwrap();
     assert_eq!(repo.root(), wt.as_path());
     let state = repo.state().unwrap();
@@ -79,6 +86,17 @@ fn f267_worktree_state_lists_only_real_changes_and_seals_carry_origin() {
         )
         .unwrap();
     assert_eq!(seal.workspace, "wt-wt-one");
+    // Mixed versions (option B): the first seal with an origin marks the
+    // store v4, so a 0.4.7 writ refuses it at open.
+    assert_eq!(
+        schema(&main),
+        writ_core::migrate::WORKTREE_SEAL_SCHEMA_VERSION
+    );
+    assert!(writ_core::migrate::check_schema_supported(4).is_ok());
+    let err = writ_core::migrate::check_schema_supported(5)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("supports up to v4"), "{err}");
     let origin = seal.origin.clone().expect("origin");
     assert_eq!(origin.worktree, "wt-one");
     assert_eq!(origin.branch.as_deref(), Some("feat-x"));

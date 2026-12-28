@@ -12,18 +12,23 @@
 #     present and valid
 #   3 `verify --chain` and `verify --all-chains` on store A: valid, no failures
 #   4 the main seal has no `origin` field
-#   5 the OLD writ (default brew 0.4.7) verifies that plain seal: it hashes as before
+#   5 that first origin seal sets schema_version = 4 in .writ/version.toml
+#   6 the OLD writ (default brew 0.4.7) refuses store A, verify, log and status
+#     alike, with exit 1 and "error: this repository uses writ schema v4;
+#     upgrade to a writ release supporting schema v4 or newer (this binary is
+#     writ <old> and supports up to v3)" (Amis, spec schema-worktree-seals;
+#     CC's option B). Before it, 0.4.7 called the origin seal tampered
+#     ("content_hash mismatch").
+# Store C is made by the new writ with plain seals only:
+#   7 it stays schema 3, and the OLD writ verifies its plain seal: plain
+#     seals hash as before
 # Store B is made by the OLD writ (init, two seals), then read by the new one:
-#   6 the new writ lists the same seal ids as the old one
-#   7 `verify --all-chains` and `verify --seal` with the new writ are valid on
+#   8 the new writ lists the same seal ids as the old one
+#   9 `verify --all-chains` and `verify --seal` with the new writ are valid on
 #     every old seal
-# A NOTE (not a check) prints what the old writ says when asked to verify the
-# new origin seal. On 2026-12-28 brew 0.4.7 reports it invalid ("content_hash
-# mismatch", signature valid): 0.4.7 does not know the field, so a 0.4.7 writ
-# reading a 0.4.8 store calls worktree seals tampered. That goes in the note.
 #
-# FAILS ON 0.4.7 as WRIT_BIN (0/7, fixture: a seal inside a worktree is "not a
-# writ repository" there). 7/7 on the 0.4.8 tree with brew 0.4.7 as OLD.
+# FAILS ON 0.4.7 as WRIT_BIN (0/9, fixture: a seal inside a worktree is "not a
+# writ repository" there). 9/9 on the 0.4.8 tree with brew 0.4.7 as OLD.
 #
 # Usage: worktree_origin_verify.sh [WRIT_BIN] [OLD_WRIT] [SCRATCH_DIR]
 set -uo pipefail
@@ -43,7 +48,7 @@ from pathlib import Path
 WRIT, OLD, D = os.environ["WRIT"], os.environ["OLD"], Path(os.environ["D"])
 HOME = D / "home"; HOME.mkdir(); (HOME / "empty-gitconfig").write_text("")
 fails = ran = 0
-DECLARED = 7
+DECLARED = 9
 
 def chk(name, ok, detail=""):
     global fails, ran
@@ -120,27 +125,42 @@ chk("3 verify --chain and --all-chains on the new store: valid, no failures",
 rc, v, out = js(WRIT, A, "show", main_id[:12])
 chk("4 the plain seal made in main has no origin field", isinstance(v, dict) and "origin" not in v, out[:300])
 
-rc, v, out = js(OLD, A, "verify", "--seal", main_id[:12])
-chk("5 the old writ verifies the new writ's plain seal: it hashes as before",
-    rc == 0 and isinstance(v, dict) and v.get("valid") is True and v.get("content_hash_valid") is True, out[:400])
+import re
+ver = (re.search(r"(\d+\.\d+\.\d+)", run(D, [OLD, "--version"])[1]) or [None, "?"])[1]
+schema = (A / ".writ" / "version.toml").read_text()
+chk("5 the first seal carrying origin sets schema_version = 4 in the store's version.toml",
+    re.search(r"^schema_version = 4$", schema, re.M) is not None, schema)
+REFUSAL = (f"error: this repository uses writ schema v4; upgrade to a writ release supporting schema v4 "
+           f"or newer (this binary is writ {ver} and supports up to v3)")
+bad = []
+for args in (["verify", "--seal", wt_id[:12]], ["log", "--all"], ["status"]):
+    rc, o, e = run(A, [OLD, *args])
+    if rc != 1 or REFUSAL not in (o + e).splitlines(): bad.append((args, rc, (o + e)[:200]))
+chk(f"6 the old writ ({ver}) refuses the v4 store with exit 1 and the schema line, never a content hash mismatch",
+    not bad, bad)
 
-rc, v, out = js(OLD, A, "verify", "--seal", wt_id[:12])
-print(f"NOTE the old writ asked to verify the origin seal: rc={rc} "
-      f"{ {k: v.get(k) for k in ('valid', 'content_hash_valid', 'signature_valid', 'error')} if isinstance(v, dict) else out[:200]}")
+C = project("c", WRIT)
+seal(WRIT, C, "b.txt", "bee\nplain only\n")
+c_id = seals(WRIT, C)[0]["id"]
+c_schema = (C / ".writ" / "version.toml").read_text()
+rc, v, out = js(OLD, C, "verify", "--seal", c_id[:12])
+chk("7 control: a store whose seals carry no origin stays schema 3, and the old writ opens it and verifies the new writ's plain seal",
+    re.search(r"^schema_version = 3$", c_schema, re.M) is not None and rc == 0 and isinstance(v, dict)
+    and v.get("valid") is True and v.get("content_hash_valid") is True, f"{c_schema} rc={rc} {out[:300]}")
 
 # --- store B, made by the old writ, read by the new one --------------------------------------
 B = project("b", OLD)
 seal(OLD, B, "a.txt", "one\ntwo by old\n"); seal(OLD, B, "b.txt", "bee\nthree by old\n")
 old_ids = [s["id"] for s in seals(OLD, B)]
 new_ids = [s["id"] for s in seals(WRIT, B)]
-chk("6 the new writ lists exactly the seal ids the old writ made", old_ids and old_ids == new_ids, f"old={old_ids} new={new_ids}")
+chk("8 the new writ lists exactly the seal ids the old writ made", old_ids and old_ids == new_ids, f"old={old_ids} new={new_ids}")
 bad = []
 r, v, o = js(WRIT, B, "verify", "--all-chains")
 if r != 0 or not isinstance(v, dict) or v.get("all_valid") is not True: bad.append(("all-chains", o[:200]))
 for i in old_ids:
     r, v, o = js(WRIT, B, "verify", "--seal", i[:12])
     if r != 0 or not isinstance(v, dict) or v.get("valid") is not True: bad.append((i[:12], o[:200]))
-chk("7 the new writ verifies every old seal and every chain of the old store", not bad, bad)
+chk("9 the new writ verifies every old seal and every chain of the old store", not bad, bad)
 
 print(f"{ran - fails}/{DECLARED}" + ("" if ran == DECLARED else f"  ({ran} ran)"))
 sys.exit(1 if fails or ran != DECLARED else 0)

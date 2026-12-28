@@ -19,12 +19,33 @@ use crate::error::{WritError, WritResult};
 /// failing on the first spec it reads.
 pub const CURRENT_SCHEMA_VERSION: u32 = 3;
 
+/// v4 (0.4.8, mixed versions ruling, option B): a store holding a seal with
+/// `origin` or `converged_from` (signed fields an older writ leaves out of
+/// the hash, so it would call those seals tampered). Written by the first
+/// such seal ([`require_schema`]), never by an open or an init: a store with
+/// no worktree seal stays v3 and older writs keep reading it.
+pub const WORKTREE_SEAL_SCHEMA_VERSION: u32 = 4;
+
+/// The newest schema this binary reads.
+pub const MAX_SUPPORTED_SCHEMA_VERSION: u32 = WORKTREE_SEAL_SCHEMA_VERSION;
+
+/// Raise the store's schema to `schema` when it is lower (never lowers it).
+pub fn require_schema(writ_dir: &Path, schema: u32) -> WritResult<()> {
+    let mut v = RepoVersion::load(writ_dir)?.unwrap_or_default();
+    if v.schema_version < schema {
+        v.schema_version = schema;
+        v.save(writ_dir)?;
+    }
+    Ok(())
+}
+
 /// The first writ release that reads `schema` (finding 59), for the error an
 /// older binary prints.
 pub fn min_writ_for_schema(schema: u32) -> String {
     match schema {
         0..=2 => "0.2.0".to_string(),
         3 => "0.3.0".to_string(),
+        4 => "0.4.8".to_string(),
         n => format!("a writ release supporting schema v{n}"),
     }
 }
@@ -32,9 +53,9 @@ pub fn min_writ_for_schema(schema: u32) -> String {
 /// Refuse a repository whose schema is newer than this binary (finding 59).
 /// Runs at open, before any spec, index or seal record is parsed.
 pub fn check_schema_supported(schema: u32) -> WritResult<()> {
-    if schema > CURRENT_SCHEMA_VERSION {
+    if schema > MAX_SUPPORTED_SCHEMA_VERSION {
         return Err(WritError::Other(format!(
-            "this repository uses writ schema v{schema}; upgrade to {} or newer (this binary is writ {} and supports up to v{CURRENT_SCHEMA_VERSION})",
+            "this repository uses writ schema v{schema}; upgrade to {} or newer (this binary is writ {} and supports up to v{MAX_SUPPORTED_SCHEMA_VERSION})",
             min_writ_for_schema(schema),
             env!("CARGO_PKG_VERSION"),
         )));
@@ -1457,13 +1478,18 @@ mod v3_tests {
                 .schema_version,
             3
         );
+        // v4 (worktree seals, 0.4.8) is read; v5 is refused.
         let mut v = RepoVersion::load(&writ_dir).unwrap().unwrap();
         v.schema_version = 4;
+        v.save(&writ_dir).unwrap();
+        crate::Repository::open(dir.path()).unwrap();
+        let mut v = RepoVersion::load(&writ_dir).unwrap().unwrap();
+        v.schema_version = 5;
         v.save(&writ_dir).unwrap();
         let err = crate::Repository::open(dir.path()).err().unwrap();
         assert!(
             err.to_string()
-                .contains("this repository uses writ schema v4; upgrade to"),
+                .contains("this repository uses writ schema v5; upgrade to"),
             "{err}"
         );
     }
@@ -1475,12 +1501,14 @@ mod finding_59_tests {
 
     #[test]
     fn newer_schema_message_names_the_schema_and_release() {
-        let msg = check_schema_supported(CURRENT_SCHEMA_VERSION + 1)
+        let msg = check_schema_supported(MAX_SUPPORTED_SCHEMA_VERSION + 1)
             .unwrap_err()
             .to_string();
         assert!(msg.contains("upgrade to"), "{msg}");
         assert_eq!(min_writ_for_schema(3), "0.3.0");
+        assert_eq!(min_writ_for_schema(4), "0.4.8");
         assert!(check_schema_supported(CURRENT_SCHEMA_VERSION).is_ok());
+        assert!(check_schema_supported(WORKTREE_SEAL_SCHEMA_VERSION).is_ok());
     }
 
     #[test]
@@ -1492,7 +1520,7 @@ mod finding_59_tests {
         // schema error must win, so the user sees "upgrade", not serde.
         std::fs::write(writ_dir.join("specs").join("broken.json"), "{not json").unwrap();
         let mut v = RepoVersion::load(&writ_dir).unwrap().unwrap();
-        v.schema_version = CURRENT_SCHEMA_VERSION + 1;
+        v.schema_version = MAX_SUPPORTED_SCHEMA_VERSION + 1;
         v.save(&writ_dir).unwrap();
 
         let err = crate::Repository::open(dir.path())

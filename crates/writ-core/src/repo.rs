@@ -552,7 +552,8 @@ impl Repository {
         // three times per seal, queueing every open behind every seal.
         let current = crate::migrate::RepoVersion::load(&writ_dir)?;
         let fresh = current.as_ref().is_some_and(|v| {
-            v.schema_version == crate::migrate::CURRENT_SCHEMA_VERSION
+            (crate::migrate::CURRENT_SCHEMA_VERSION..=crate::migrate::MAX_SUPPORTED_SCHEMA_VERSION)
+                .contains(&v.schema_version)
                 && v.last_opened_by == env!("CARGO_PKG_VERSION")
                 && v.last_opened_at
                     .is_some_and(|t| chrono::Utc::now() - t < chrono::Duration::hours(1))
@@ -10753,6 +10754,16 @@ impl Repository {
         // Append-only guard: reject if a seal with this ID already exists.
         if path.exists() {
             return Err(WritError::SealAlreadyExists(seal.id.clone()));
+        }
+        // Mixed versions (option B): before the first seal carrying `origin`
+        // or `converged_from` is written, the store is marked v4, so an older
+        // writ refuses the store at open instead of calling these seals
+        // tampered. Never an origin seal in a v3 store.
+        if seal.origin.is_some() || seal.converged_from.is_some() {
+            crate::migrate::require_schema(
+                &self.writ_dir,
+                crate::migrate::WORKTREE_SEAL_SCHEMA_VERSION,
+            )?;
         }
 
         let json = serde_json::to_string_pretty(seal)?;

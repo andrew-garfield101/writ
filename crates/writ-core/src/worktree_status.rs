@@ -42,6 +42,8 @@ pub enum WorktreeState {
     Committed { commit: String },
     /// The last finish skipped it, for `reason`.
     Skipped { reason: String },
+    /// Finding 315: only open specs; a finish folds them once they are done.
+    Waiting { open_specs: usize },
     /// Nothing sealed that a finish would fold.
     NothingNew,
     /// Removed, with done specs the next finish folds from the store.
@@ -57,6 +59,7 @@ impl WorktreeStatus {
                 format!("committed in {}", &commit[..commit.len().min(7)])
             }
             WorktreeState::Skipped { reason } => format!("skipped: {reason}"),
+            WorktreeState::Waiting { open_specs } => format!("waiting: {open_specs} open spec(s)"),
             WorktreeState::NothingNew => "nothing new".to_string(),
             WorktreeState::Gone { .. } => "gone: folds at the next finish".to_string(),
         }
@@ -121,6 +124,38 @@ pub fn worktree_statuses(repo: &Repository) -> Vec<WorktreeStatus> {
     out
 }
 
+/// A worktree's state from its counts, in precedence order: gone, the last
+/// finish's skip, done work to fold, open specs (finding 315), the commit
+/// that folded it, else nothing new.
+fn classify(
+    gone: bool,
+    skip_reason: Option<String>,
+    done: usize,
+    open: usize,
+    committed: Option<String>,
+) -> WorktreeState {
+    if gone {
+        return if done > 0 {
+            WorktreeState::Gone { done_specs: done }
+        } else {
+            WorktreeState::NothingNew
+        };
+    }
+    if let Some(reason) = skip_reason {
+        return WorktreeState::Skipped { reason };
+    }
+    if done > 0 {
+        return WorktreeState::Ready { done_specs: done };
+    }
+    if open > 0 {
+        return WorktreeState::Waiting { open_specs: open };
+    }
+    match committed {
+        Some(commit) => WorktreeState::Committed { commit },
+        None => WorktreeState::NothingNew,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn status_of(
     repo: &Repository,
@@ -163,25 +198,17 @@ fn status_of(
         .filter_map(|s| s.commit_hash.clone().map(|h| (s.updated_at, h)))
         .max()
         .map(|(_, h)| h);
-    let state = if gone {
-        if done_uncommitted > 0 {
-            WorktreeState::Gone {
-                done_specs: done_uncommitted,
-            }
-        } else {
-            WorktreeState::NothingNew
-        }
-    } else if let Some(reason) = skip_reason {
-        WorktreeState::Skipped { reason }
-    } else if done_uncommitted > 0 {
-        WorktreeState::Ready {
-            done_specs: done_uncommitted,
-        }
-    } else if let Some(commit) = committed {
-        WorktreeState::Committed { commit }
-    } else {
-        WorktreeState::NothingNew
-    };
+    let open = mine
+        .iter()
+        .filter(|s| {
+            s.status != SpecStatus::Complete
+                && !matches!(
+                    s.lifecycle_state,
+                    crate::spec::LifecycleState::Cancelled | crate::spec::LifecycleState::Archived
+                )
+        })
+        .count();
+    let state = classify(gone, skip_reason, done_uncommitted, open, committed);
     WorktreeStatus {
         id,
         path: relative(main, dir),
@@ -251,6 +278,32 @@ mod tests {
         );
     }
 
+    /// Finding 315: a worktree whose only spec is open is waiting, not
+    /// "nothing new"; done work and a skip still come first.
+    #[test]
+    fn f315_a_worktree_with_only_open_specs_is_waiting() {
+        assert_eq!(
+            classify(false, None, 0, 1, None),
+            WorktreeState::Waiting { open_specs: 1 }
+        );
+        assert_eq!(
+            classify(false, None, 0, 2, Some("abc".into())),
+            WorktreeState::Waiting { open_specs: 2 }
+        );
+        assert_eq!(
+            classify(false, None, 1, 1, None),
+            WorktreeState::Ready { done_specs: 1 }
+        );
+        assert_eq!(
+            classify(false, Some("live".into()), 0, 1, None),
+            WorktreeState::Skipped {
+                reason: "live".into()
+            }
+        );
+        assert_eq!(classify(false, None, 0, 0, None), WorktreeState::NothingNew);
+        assert_eq!(classify(true, None, 0, 1, None), WorktreeState::NothingNew);
+    }
+
     #[test]
     fn state_texts_are_the_agreed_strings() {
         let s = |state| WorktreeStatus {
@@ -279,6 +332,10 @@ mod tests {
             "skipped: live claim"
         );
         assert_eq!(s(WorktreeState::NothingNew).state_text(), "nothing new");
+        assert_eq!(
+            s(WorktreeState::Waiting { open_specs: 1 }).state_text(),
+            "waiting: 1 open spec(s)"
+        );
         assert_eq!(
             s(WorktreeState::Gone { done_specs: 1 }).state_text(),
             "gone: folds at the next finish"

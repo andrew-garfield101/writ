@@ -246,6 +246,9 @@ pub fn run(cwd: &Path, stdin: &str) -> HookOutcome {
     };
     let out = match result {
         Ok(stdout) => HookOutcome { stdout },
+        Err(e) if crate::migrate::is_schema_refusal(&e.to_string()) => {
+            schema_refusal(&loc.root, &input, &event, &e.to_string(), &log)
+        }
         Err(e) => {
             log.write(json!({"event": event, "outcome": "error", "detail": e.to_string()}));
             HookOutcome::default()
@@ -256,6 +259,48 @@ pub fn run(cwd: &Path, stdin: &str) -> HookOutcome {
     // one that had already logged its attribution.
     log.write(json!({"event": event, "outcome": "end"}));
     out
+}
+
+/// Finding 313: this writ cannot read the store (its schema is newer).
+/// The record says so, with the edit and this binary; after an edit the
+/// agent gets one line naming the schema, the edit and the fix, the way a
+/// seal refusal reaches it. Never a silent exit.
+fn schema_refusal(
+    root: &Path,
+    input: &HookInput,
+    event: &str,
+    detail: &str,
+    log: &HookLog,
+) -> HookOutcome {
+    let rel = input
+        .edited_path()
+        .and_then(|abs| relative_path(root, input.cwd.as_deref(), &abs));
+    let exe = std::env::current_exe().ok();
+    let up = match &exe {
+        Some(p) => crate::doctor::upgrade_advice(p, dirs::home_dir().as_deref()).text,
+        None => "upgrade writ with the tool that installed it".to_string(),
+    };
+    log.write(
+        json!({"event": event, "outcome": "error", "refusal": "schema",
+        "detail": detail, "path": rel, "tool": input.tool_name,
+        "writ": env!("CARGO_PKG_VERSION"),
+        "writ_path": exe.as_ref().map(|p| p.display().to_string())}),
+    );
+    if event != POST_EVENT && event != POST_FAILURE_EVENT {
+        return HookOutcome::default();
+    }
+    let what = rel
+        .map(|r| format!("writ did not seal {r}"))
+        .unwrap_or_else(|| "writ did not seal this change".to_string());
+    let msg = format!(
+        "{what}: {detail}. A person upgrades the writ the hooks run ({}): {up}",
+        exe.as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "unknown path".to_string())
+    );
+    HookOutcome {
+        stdout: Some(additional_context(input, &msg)),
+    }
 }
 
 thread_local! {

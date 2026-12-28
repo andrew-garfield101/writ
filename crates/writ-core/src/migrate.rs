@@ -50,6 +50,15 @@ pub fn min_writ_for_schema(schema: u32) -> String {
     }
 }
 
+/// The start of [`check_schema_supported`]'s refusal, which every writ
+/// release from 0.4.5 on prints the same way (findings 313, 314).
+pub const SCHEMA_REFUSAL_PREFIX: &str = "this repository uses writ schema v";
+
+/// True when `msg` is a schema refusal, this binary's or an older one's.
+pub fn is_schema_refusal(msg: &str) -> bool {
+    msg.contains(SCHEMA_REFUSAL_PREFIX) && msg.contains("supports up to v")
+}
+
 /// Refuse a repository whose schema is newer than this binary (finding 59).
 /// Runs at open, before any spec, index or seal record is parsed.
 pub fn check_schema_supported(schema: u32) -> WritResult<()> {

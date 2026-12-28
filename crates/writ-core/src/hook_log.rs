@@ -172,6 +172,76 @@ fn describe(recs: &[Value]) -> Option<KilledFiring> {
 }
 
 // ---------------------------------------------------------------------------
+// Store refusals (finding 314, 0.4.8)
+// ---------------------------------------------------------------------------
+
+/// One hook firing whose writ could not read the store: an `error` record
+/// whose detail is a schema refusal (any release's wording, see
+/// [`crate::migrate::is_schema_refusal`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoreRefusal {
+    /// The record's timestamp, as written.
+    pub ts: String,
+    /// The store's schema the refusal names.
+    pub schema: Option<u32>,
+    /// The hook's writ version: the record's `writ` (0.4.8 on), else the
+    /// version the refusal text names.
+    pub version: Option<String>,
+    /// The hook's binary (0.4.8 records carry it).
+    pub writ_path: Option<String>,
+    /// The edit the firing was for (0.4.8 records carry it).
+    pub path: Option<String>,
+}
+
+/// Store refusals in `.writ/hooks.log` recorded after `after`, oldest
+/// first. Read only; only lines naming a schema refusal are parsed.
+pub fn store_refusals_in(writ_dir: &Path, after: Option<DateTime<Utc>>) -> Vec<StoreRefusal> {
+    let Ok(text) = std::fs::read_to_string(writ_dir.join(HOOKS_LOG)) else {
+        return Vec::new();
+    };
+    store_refusals(&text, after)
+}
+
+/// [`store_refusals_in`] over the log's text.
+pub fn store_refusals(text: &str, after: Option<DateTime<Utc>>) -> Vec<StoreRefusal> {
+    let s = |r: &Value, k: &str| r.get(k).and_then(Value::as_str).map(str::to_string);
+    text.lines()
+        .filter(|l| l.contains(crate::migrate::SCHEMA_REFUSAL_PREFIX))
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|r| r.get("outcome").and_then(Value::as_str) == Some("error"))
+        .filter_map(|r| {
+            let detail = s(&r, "detail")?;
+            if !crate::migrate::is_schema_refusal(&detail) {
+                return None;
+            }
+            let ts = s(&r, "ts").unwrap_or_default();
+            if after.is_some_and(|a| parse_ts(&ts).is_none_or(|t| t <= a)) {
+                return None;
+            }
+            Some(StoreRefusal {
+                schema: number_after(&detail, crate::migrate::SCHEMA_REFUSAL_PREFIX)
+                    .and_then(|n| n.parse().ok()),
+                version: s(&r, "writ").or_else(|| number_after(&detail, "this binary is writ ")),
+                writ_path: s(&r, "writ_path"),
+                path: s(&r, "path"),
+                ts,
+            })
+        })
+        .collect()
+}
+
+/// The version-like token right after `marker` in `text` (`4`, `0.4.7`).
+fn number_after(text: &str, marker: &str) -> Option<String> {
+    let rest = &text[text.find(marker)? + marker.len()..];
+    let v: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    let v = v.trim_end_matches('.').to_string();
+    (!v.is_empty()).then_some(v)
+}
+
+// ---------------------------------------------------------------------------
 // Refusals (finding 241, 0.4.7)
 // ---------------------------------------------------------------------------
 
@@ -492,5 +562,34 @@ mod tests {
         let later = event_refused("human", "2026-11-29T10:05:00Z", "survival_check");
         let all: Vec<Refusal> = all.into_iter().chain(event_refusals(&later)).collect();
         assert_eq!(latest_per_path(&all, &wanted)["app.py"].agent, "human");
+    }
+}
+
+#[cfg(test)]
+mod store_refusal_314_tests {
+    use super::*;
+
+    /// Bri's probe record (evidence/0.4.8-schema-skew/output.txt).
+    const PROBE: &str = r#"{"event":"PostToolUse","outcome":"start","session":"5","tool":"Edit","ts":"2026-12-28T16:36:08.402Z","ms":0,"pid":36197}
+{"event":"PostToolUse","outcome":"error","detail":"this repository uses writ schema v4; upgrade to a writ release supporting schema v4 or newer (this binary is writ 0.4.7 and supports up to v3)","ts":"2026-12-28T16:36:08.402Z","ms":0,"pid":36197}
+{"event":"PostToolUse","outcome":"end","ts":"2026-12-28T16:36:08.402Z","ms":0,"pid":36197}
+"#;
+
+    #[test]
+    fn f314_reads_a_0_4_7_schema_refusal() {
+        let r = store_refusals(PROBE, None);
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].schema, Some(4));
+        assert_eq!(r[0].version.as_deref(), Some("0.4.7"));
+        assert_eq!(r[0].writ_path, None);
+        assert_eq!(r[0].ts, "2026-12-28T16:36:08.402Z");
+    }
+
+    #[test]
+    fn f314_a_refusal_before_the_last_seal_is_history() {
+        let after = parse_ts("2026-12-28T16:36:09Z");
+        assert!(store_refusals(PROBE, after).is_empty());
+        let before = parse_ts("2026-12-28T16:36:07Z");
+        assert_eq!(store_refusals(PROBE, before).len(), 1);
     }
 }

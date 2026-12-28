@@ -3104,6 +3104,13 @@ impl Repository {
         Ok((seal, warning, scope))
     }
 
+    /// When the newest seal at global HEAD was made (findings 314). `None`
+    /// with no seal, or when HEAD cannot be read.
+    pub fn last_seal_time(&self) -> Option<DateTime<Utc>> {
+        let id = self.read_head().ok()??;
+        self.load_seal(&id).ok().map(|s| s.timestamp)
+    }
+
     /// Get the seal history (newest first) from global HEAD.
     pub fn log(&self) -> WritResult<Vec<Seal>> {
         let mut seals = Vec::new();

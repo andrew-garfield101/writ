@@ -534,6 +534,84 @@ fn a_skipped_worktree_reads_skipped_with_its_reason() {
     f.assert_none();
 }
 
+/// Finding 315 (Amis, schema-refusal-313): a worktree whose specs are all
+/// still open reads "waiting: N open spec(s)", JSON `{kind: "waiting",
+/// open_specs: N}`, its sealed path count unchanged. Ready wins over
+/// waiting: a worktree with a done spec and an open one reads ready.
+#[test]
+fn a_worktree_with_only_open_specs_reads_waiting() {
+    let p = Project::new("waiting");
+    let w = p.sibling("wt-wait");
+    let mix = p.sibling("wt-mix");
+    p.ok(
+        &w,
+        Some("aw"),
+        &["spec", "add", "--id", "sw", "--title", "sw", "--claim"],
+    );
+    write(&w.join("a.txt"), &numbered("a", &[(2, "a 2 from wt-wait")]));
+    p.ok(
+        &w,
+        Some("aw"),
+        &[
+            "seal", "-s", "work", "--agent", "aw", "--spec", "sw", "--paths", "a.txt",
+        ],
+    );
+    p.sealed_and_done(
+        &mix,
+        "am",
+        "sdone",
+        "b.txt",
+        &numbered("b", &[(3, "b 3 from wt-mix")]),
+    );
+    p.ok(
+        &mix,
+        Some("am2"),
+        &[
+            "spec", "add", "--id", "sopen", "--title", "sopen", "--claim",
+        ],
+    );
+    let human = p.human();
+    let v = p.json();
+    let mut f = Failures::default();
+    match worktree_block(&human) {
+        Some(block) => {
+            check_line(
+                &mut f,
+                &block,
+                "wt-wait",
+                "../wt-wait",
+                "wt-wait",
+                1,
+                "waiting: 1 open spec(s)",
+            );
+            check_line(
+                &mut f,
+                &block,
+                "wt-mix",
+                "../wt-mix",
+                "wt-mix",
+                1,
+                "ready: 1 done spec(s)",
+            );
+        }
+        None => f.check(false, || format!("a Worktrees block:\n{human}")),
+    }
+    let w = item(&v, "wt-wait").unwrap_or(Value::Null);
+    f.check(
+        w["state"]["kind"] == "waiting" && w["state"]["open_specs"] == 1 && w["sealed_paths"] == 1,
+        || format!("json wt-wait: state waiting with open_specs 1, sealed_paths 1: {w:#}"),
+    );
+    f.check(w["state"].get("done_specs").is_none(), || {
+        format!("a waiting state carries no done_specs key: {w:#}")
+    });
+    let m = item(&v, "wt-mix").unwrap_or(Value::Null);
+    f.check(
+        m["state"]["kind"] == "ready" && m["state"]["done_specs"] == 1,
+        || format!("json wt-mix: ready wins over waiting: {m:#}"),
+    );
+    f.assert_none();
+}
+
 #[test]
 fn a_worktree_with_nothing_sealed_reads_nothing_new() {
     let p = Project::new("nothing");

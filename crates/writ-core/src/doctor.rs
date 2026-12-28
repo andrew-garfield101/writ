@@ -619,6 +619,7 @@ pub fn run(repo: &Repository) -> WritResult<DoctorReport> {
     done(CHECK_UNSEALED_AT_RISK, &mut checks_run, &mut lap);
 
     findings.extend(check_version_skew(repo.root()));
+    findings.extend(check_store_refused(repo, &pending));
     done(CHECK_VERSION_SKEW, &mut checks_run, &mut lap);
 
     findings.extend(check_left_out(repo.root(), &specs, &ctx, &claimed, &actor));
@@ -2213,6 +2214,87 @@ fn killed_hook_finding(k: crate::hook_log::KilledFiring, gone: bool) -> DoctorFi
 // ---------------------------------------------------------------------------
 // Check 5: version skew
 // ---------------------------------------------------------------------------
+
+/// Finding 314: hook firings since the last seal whose writ could not read
+/// this store (a schema refusal in hooks.log). One red version_skew
+/// finding naming that writ, the store's schema, the edits it left
+/// unsealed and the installer-aware upgrade for that binary, for a human.
+fn check_store_refused(
+    repo: &Repository,
+    pending: &[crate::state::FileState],
+) -> Vec<DoctorFinding> {
+    let last_seal = repo.last_seal_time();
+    let refusals = crate::hook_log::store_refusals_in(repo.writ_dir(), last_seal);
+    let Some(first) = refusals.first() else {
+        return Vec::new();
+    };
+    let mut paths: Vec<String> = refusals.iter().filter_map(|r| r.path.clone()).collect();
+    if paths.is_empty() {
+        // 0.4.7 records name no path: the pending files changed since the
+        // last seal (an edit lands just before the hook that fails on it).
+        paths = pending
+            .iter()
+            .filter(|f| {
+                let modified = std::fs::metadata(repo.root().join(&f.path))
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .map(chrono::DateTime::<chrono::Utc>::from);
+                match (last_seal, modified) {
+                    (Some(s), Some(m)) => m > s,
+                    _ => true,
+                }
+            })
+            .map(|f| f.path.clone())
+            .collect();
+    }
+    paths.sort();
+    paths.dedup();
+    let last = refusals.last().unwrap_or(first);
+    let version = last
+        .version
+        .clone()
+        .unwrap_or_else(|| "unknown".to_string());
+    let binary = last
+        .writ_path
+        .clone()
+        .map(std::path::PathBuf::from)
+        .or_else(crate::hooks::resolve_hook_writ);
+    let up = match &binary {
+        Some(b) => upgrade_advice(b, dirs::home_dir().as_deref()),
+        None => UpgradeAdvice {
+            fix_command: None,
+            text: "upgrade writ with the tool that installed it".to_string(),
+        },
+    };
+    let schema = last
+        .schema
+        .map(|s| format!("schema v{s}"))
+        .unwrap_or_else(|| "a newer schema".to_string());
+    let mut edits = format!(
+        "{} edit(s) since {} were not sealed",
+        refusals.len(),
+        first.ts
+    );
+    if !paths.is_empty() {
+        edits.push_str(&format!(": {}", paths.join(", ")));
+    }
+    let at = binary
+        .as_ref()
+        .map(|b| b.display().to_string())
+        .unwrap_or_else(|| "an unknown path".to_string());
+    let msg = format!(
+        "a hook ran writ {version} at {at}, which cannot read this store ({schema}); {edits}; {}",
+        up.text
+    );
+    vec![DoctorFinding::new(
+        CHECK_VERSION_SKEW,
+        Severity::Red,
+        msg,
+        up.fix_command.unwrap_or_default(),
+        paths,
+    )
+    .for_human("it upgrades the writ the hooks run, outside the repository")]
+}
 
 fn check_version_skew(root: &Path) -> Vec<DoctorFinding> {
     let mut out = Vec::new();

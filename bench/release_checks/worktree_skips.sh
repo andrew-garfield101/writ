@@ -19,6 +19,8 @@
 #             main (303: the dry run names the same skip as the finish)
 #   retry     the commit fails with no git user, the retry names the fold (299)
 #   note      only a removed worktree: its note, exit 0
+#   cc-gone   Claude Code's cleanup: .claude/worktrees/cc removed and its branch
+#             worktree-cc deleted before finish; control: branch kept
 #   305       inside one worktree, spec sb removes one of spec sa's two lines
 #             (another agent, --allow-removals) and keeps the other; before
 #             finding 305 finish skipped it ("would drop 1 sealed line(s)")
@@ -28,8 +30,8 @@
 # are not pinned there; they are the forms in convergence/worktree.rs
 # (SkipReason) as finish prints them, reviewed with Haris.
 #
-# FAILS ON 0.4.7 (0/13, fixture: `spec done` inside a worktree is "not a writ
-# repository" there). 13/13 on the 0.4.8 tree (main b53ef01 plus slice 2 and fold-excused-305;
+# FAILS ON 0.4.7 (0/15, fixture: `spec done` inside a worktree is "not a writ
+# repository" there). 15/15 on the 0.4.8 tree (main b53ef01 plus slice 2 and fold-excused-305;
 # check 13 fails before 305 with the "would drop" skip).
 #
 # Usage: worktree_skips.sh [WRIT_BIN] [SCRATCH_DIR]
@@ -49,7 +51,7 @@ from pathlib import Path
 WRIT, D = os.environ["WRIT"], Path(os.environ["D"])
 HOME = D / "home"; HOME.mkdir(); (HOME / "empty-gitconfig").write_text("")
 fails = ran = 0
-DECLARED = 13
+DECLARED = 15
 
 def chk(name, ok, detail=""):
     global fails, ran
@@ -256,6 +258,26 @@ chk("13 305: spec sb removes one of sa's lines inside wt-r (seal --allow-removal
     rc == 0 and "  ✓ worktree wt-r (../wt-r): committed what it sealed (a.txt)" in lines(o)
     and "a 5 from sa\n" not in a and "a 5 kept from sa\n" in a and rs == 0 and "survival green" in so + se
     and "a 5 from sa" not in (so + se), f"rc={rc} stdout={o!r} a.txt={a!r} survival={(so + se)[:300]!r}")
+
+# --- Claude Code removes its worktree AND deletes branch worktree-<name> (Bri's probe) ---
+def cc_removed(tag, delete_branch):
+    p = P(tag)
+    git(p.main, "worktree", "add", "-q", "-b", "worktree-cc", ".claude/worktrees/cc", "HEAD")
+    cc = p.main / ".claude/worktrees/cc"
+    p.sealed_and_done(cc, "ac", "scc", "c.txt", numbered("c", [(6, "c 6 from cc")]))
+    git(p.main, "worktree", "remove", "--force", str(cc))
+    if delete_branch: git(p.main, "branch", "-D", "worktree-cc")
+    rc, o, e = p.finish("-y")
+    rs, so, se = w(p.main, "doctor", "--survival")
+    return rc, o, e, p.head_file("c.txt"), rs, so + se
+CC_GONE = ("  ✓ worktree cc (.claude/worktrees/cc): its path is gone; committed what it sealed (c.txt); "
+           "anything it left unsealed is lost with it")
+for n, (tag, delete) in ((14, ("cc-branch-gone", True)), (15, ("cc-branch-kept", False))):
+    rc, o, e, c, rs, sv = cc_removed(tag, delete)
+    what = "and branch worktree-cc deleted" if delete else "branch kept (control)"
+    chk(f"{n} Claude Code layout worktree removed, {what}: finish lands its sealed line from the store with the gone note, exit 0, survival green",
+        rc == 0 and CC_GONE in lines(o) and "c 6 from cc" in c and rs == 0 and "survival green" in sv,
+        f"rc={rc} stdout={o!r} stderr={e!r} survival={sv[:200]!r}")
 
 # --- guard -------------------------------------------------------------------------
 p = P("plain")

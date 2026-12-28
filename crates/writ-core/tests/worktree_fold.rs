@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use writ_core::convergence::worktree::{
-    apply_worktree_fold, plan_worktree_fold, FoldOutcome, SkipReason,
+    apply_worktree_fold, clear_pending_converged, pending_converged, plan_worktree_fold,
+    FoldOutcome, SkipReason,
 };
 use writ_core::seal::{AgentIdentity, AgentType, TaskStatus, Verification};
 use writ_core::spec::Spec;
@@ -162,10 +163,7 @@ fn plan_folds_a_removed_worktree_from_the_store_with_a_note() {
     let main = Repository::open(&f.main).unwrap();
     let plan = plan_worktree_fold(&main, &ws).unwrap().unwrap();
     assert!(plan.path_gone);
-    assert_eq!(
-        plan.note().as_deref(),
-        Some("worktree wt: its path is gone; folded what it sealed; anything it left unsealed is lost with it")
-    );
+    assert_eq!(plan.label(), "worktree wt (../wt)");
     let FoldOutcome::Folded { files } = &plan.outcome else {
         panic!("a fold from the store: {:?}", plan.outcome);
     };
@@ -197,7 +195,7 @@ fn plan_skips_a_path_that_is_no_longer_this_repositorys_worktree() {
     );
     assert!(skip
         .line()
-        .starts_with("worktree wt not converged: its path "));
+        .starts_with("worktree wt (../wt) not converged: its path "));
 }
 
 #[test]
@@ -219,7 +217,7 @@ fn plan_skips_a_conflict_naming_the_path() {
     assert_eq!(skip.paths, vec!["f.txt".to_string()]);
     assert!(skip
         .line()
-        .starts_with("worktree wt not converged: changed in "));
+        .starts_with("worktree wt (../wt) not converged: changed in "));
 }
 
 #[test]
@@ -623,4 +621,29 @@ fn rule4_an_open_spec_of_a_removed_worktree_is_not_read_as_lost() {
     let main = Repository::open(&f.main).unwrap();
     let report = audit(&main, &["sw".to_string()], Against::WorkingTree).unwrap();
     assert_eq!(report.lost, 0, "{:?}", report.specs);
+}
+
+/// Finding 299: a converge seal is pending until a commit carries it, so a
+/// finish whose commit failed can carry it on the retry; a fold of the same
+/// worktree after that is unchanged and adds no second converge seal.
+#[test]
+fn f299_a_converge_seal_stays_pending_until_a_commit_carries_it() {
+    let f = fixture();
+    let right = worktree_seals_and_is_done(&f, &lines(10).replace("line 8\n", "worktree\n"));
+    let mut main = Repository::open(&f.main).unwrap();
+    let ws = workspace(&f);
+    let plan = plan_worktree_fold(&main, &ws).unwrap().unwrap();
+    let seal = apply_worktree_fold(&mut main, &plan).unwrap().unwrap();
+    let pending = pending_converged(&main, &ws);
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].seal, seal.id);
+    assert_eq!(pending[0].right_seal, right);
+    assert_eq!(pending[0].files, vec!["f.txt".to_string()]);
+    assert_eq!(pending[0].dir, "../wt");
+    // The retry plans nothing new; the pending record is what it commits.
+    let again = plan_worktree_fold(&main, &ws).unwrap().unwrap();
+    assert_eq!(again.outcome, FoldOutcome::Unchanged);
+    assert_eq!(pending_converged(&main, &ws).len(), 1);
+    clear_pending_converged(&main, &ws);
+    assert!(pending_converged(&main, &ws).is_empty());
 }

@@ -45,11 +45,12 @@
 #   run with that session's environment, so they share one identity (297 was
 #   this fixture claiming as one identity and firing the hook as another;
 #   withdrawn as a writ bug).
-# - The fold lines (Haris, item 2) are pinned in checks 7 and 8, copied from
-#   crates/writ-cli/tests/worktree_fold_cli.rs, including CC's ruled
-#   removed-worktree line "worktree <id>: its path is gone; folded what it
-#   sealed; anything it left unsealed is lost with it" (it never changes
-#   finish's exit code; check 7 still requires 0).
+# - The fold lines are pinned in checks 7 and 8 as whole lines of finish's
+#   "Worktrees:" block (finding 299): "  ✓ worktree <id> (<dir>): committed
+#   what it sealed (<files>)", and for a removed worktree "  ✓ worktree <id>
+#   (<dir>): its path is gone; committed what it sealed (<files>); anything it
+#   left unsealed is lost with it", which never gets a "can be removed" line and
+#   never changes finish's exit code (check 7 still requires 0).
 #
 # Usage: worktree_survival.sh [WRIT_BIN] [SCRATCH_DIR]
 set -uo pipefail
@@ -177,19 +178,27 @@ head_after = sh(M, "git", "rev-parse", "HEAD")[1].strip()
 head_a = sh(M, "git", "show", "HEAD:a.txt")[1]
 head_b = sh(M, "git", "show", "HEAD:b.txt")[1]
 body = sh(M, "git", "log", "-1", "--format=%B")[1]
-# Fold lines pinned from crates/writ-cli/tests/worktree_fold_cli.rs (item 2;
-# git's worktree id: wt-sib and cc). The removed worktree's line is CC's ruling.
-SIB_DONE = "wt-sib converged; the branch and worktree can be removed"
+# Fold lines (finding 299, finish's Worktrees block), pinned from Bri's
+# crates/writ-cli/tests/worktree_fold_cli.rs and Haris's fold-finish-299 wording.
+# git's worktree ids: wt-sib and cc. Whole lines, not substrings.
+lines = out.splitlines()
+SIB_OK = "  ✓ worktree wt-sib (../wt-sib): committed what it sealed (a.txt)"
+SIB_DONE = "  · wt-sib converged; the branch and worktree can be removed"
 SIB_BODY = "Converged worktree wt-sib (branch wt-sib): seal "
-CC_DONE = "cc converged; the branch and worktree can be removed"
+CC_GONE = ("  ✓ worktree cc (.claude/worktrees/cc): its path is gone; committed what it sealed (b.txt); "
+           "anything it left unsealed is lost with it")
 CC_BODY = "Converged worktree cc (branch worktree-cc): seal "
-CC_GONE = "worktree cc: its path is gone; folded what it sealed; anything it left unsealed is lost with it"
 chk("7 finish in main exits 0, commits the sibling worktree's sealed lines, and names the fold",
-    rc == 0 and "sib line 11\nsib line 12\n" in head_a and SIB_DONE in out and SIB_BODY in body,
-    f"finish rc={rc} done line={SIB_DONE in out} body line={SIB_BODY in body} {out[-200:]!r}")
-chk("8 finish in main commits the removed worktree's sealed lines (from the store) and says its path is gone",
-    "cc row 11\ncc row 12\n" in head_b and CC_GONE in out and CC_DONE in out and CC_BODY in body,
-    f"HEAD:b.txt tail={head_b[-40:]!r} gone line={CC_GONE in out} done line={CC_DONE in out} body line={CC_BODY in body}")
+    rc == 0 and "sib line 11\nsib line 12\n" in head_a and "Worktrees:" in lines
+    and SIB_OK in lines and SIB_DONE in lines and SIB_BODY in body,
+    f"finish rc={rc} block={'Worktrees:' in lines} ok line={SIB_OK in lines} done line={SIB_DONE in lines} "
+    f"body line={SIB_BODY in body} {out[-300:]!r}")
+chk("8 finish in main commits the removed worktree's sealed lines (from the store), says its path is gone, "
+    "and never says it can be removed",
+    "cc row 11\ncc row 12\n" in head_b and CC_GONE in lines and CC_BODY in body
+    and not any("cc converged" in l for l in lines),
+    f"HEAD:b.txt tail={head_b[-40:]!r} gone line={CC_GONE in lines} body line={CC_BODY in body} "
+    f"removable line={any('cc converged' in l for l in lines)}")
 files = sh(M, "git", "show", "--name-only", "--format=", "HEAD")[1]
 rc_s, out_s = w(M, "doctor", "--survival")
 chk("9 finish made a commit, it holds no .claude/worktrees/ path, and doctor --survival exits 0 saying \"survival green\"",

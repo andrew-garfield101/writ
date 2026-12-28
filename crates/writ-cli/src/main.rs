@@ -2055,6 +2055,12 @@ fn main() {
     };
 
     if let Err(e) = result {
+        // Fold review (2026-12-28): finish's closing line when it skipped a
+        // worktree is printed as is, exit 1, no "error:" prefix.
+        if let Some(plain) = e.downcast_ref::<finish::PlainExit>() {
+            eprintln!("{plain}");
+            process::exit(1);
+        }
         // Finding 102: the own-line refusal carries the exact override command.
         let own_lines = e
             .downcast_ref::<writ_core::error::WritError>()
@@ -3974,6 +3980,48 @@ fn print_missing_seals_note(repo: &Repository, missing: &[String]) {
     }
 }
 
+/// Sprint 12 item 2 slice 2 (4): a seal's worktree record, readable, for
+/// `writ show` and `writ log --all`: where a worktree seal was made, and
+/// what a converge seal joined. Empty for any other seal.
+fn worktree_seal_lines(seal: &writ_core::seal::Seal) -> Vec<(&'static str, String)> {
+    let short = |s: &str| s[..12.min(s.len())].to_string();
+    let branch = |b: &Option<String>| {
+        b.as_deref()
+            .map(|b| format!(" (branch {b})"))
+            .unwrap_or_default()
+    };
+    let mut out = Vec::new();
+    if let Some(o) = &seal.origin {
+        out.push((
+            "made in",
+            format!(
+                "worktree {}{} at commit {}",
+                o.worktree,
+                branch(&o.branch),
+                short(&o.head_commit)
+            ),
+        ));
+    }
+    if let Some(c) = &seal.converged_from {
+        let into = c
+            .left_seal
+            .as_deref()
+            .map(|l| format!(" into main seal {}", short(l)))
+            .unwrap_or_default();
+        out.push((
+            "converged",
+            format!(
+                "worktree {}{}, base {}, from seal {}{into}",
+                c.worktree,
+                branch(&c.branch),
+                short(&c.base_commit),
+                short(&c.right_seal)
+            ),
+        ));
+    }
+    out
+}
+
 fn cmd_log(
     cwd: &Path,
     format: &str,
@@ -4097,6 +4145,9 @@ fn cmd_log(
                     "  status:  {colored_status}{}",
                     seal_status_note(&seal.status, spec.as_ref()).dimmed()
                 );
+                for (label, value) in worktree_seal_lines(&seal) {
+                    println!("  {:<8} {value}", format!("{label}:"));
+                }
                 println!("  summary: {}", seal.summary);
                 println!("  changes: {} file(s)", seal.changes.len());
                 if !seal.warnings.is_empty() {
@@ -5686,19 +5737,15 @@ fn cmd_finish(
     let specs = repo.list_specs()?;
     let committable: Vec<_> = specs
         .iter()
-        .filter(|s| s.is_committable() && !folds.held_specs.contains(&s.id))
+        .filter(|s| s.is_committable() && !folds.holds(&s.id))
         .collect();
     if committable.is_empty() && !folds.skipped.is_empty() {
-        println!(
-            "Nothing committed: every completed spec is in a worktree that was not converged."
-        );
-        let line = folds.skipped_line(0).unwrap_or_default();
-        return Err(if dry_run {
-            format!("dry run: {line}")
-        } else {
-            line
-        }
-        .into());
+        folds.print_block();
+        return Err(Box::new(
+            folds
+                .closing(0, dry_run)
+                .expect("a skipped worktree gives a closing line"),
+        ));
     }
     let in_progress: Vec<_> = specs
         .iter()
@@ -5776,7 +5823,21 @@ fn cmd_finish(
         println!("{}", "In-progress specs (not included):".dimmed());
         for s in &in_progress {
             let seal_count = s.sealed_by.len();
-            if seal_count == 0 {
+            // Fold review (2026-12-28): a spec claimed by a running process
+            // is live work, not abandoned.
+            let live = s.claimed_by.is_some()
+                && matches!(
+                    writ_core::doctor::stale_verdict_here(repo.writ_dir(), s),
+                    writ_core::doctor::StaleVerdict::Alive(_)
+                );
+            if live {
+                println!(
+                    "  {} {} {}",
+                    "⚠".yellow(),
+                    s.id.yellow(),
+                    "(claimed by a running process)".dimmed()
+                );
+            } else if seal_count == 0 {
                 println!(
                     "  {} {} {}",
                     "⚠".yellow(),
@@ -5830,10 +5891,38 @@ fn cmd_finish(
 
     // S.1: stage only paths the completed specs sealed, with sealed content.
     let committable_ids: Vec<String> = committable.iter().map(|s| s.id.clone()).collect();
-    let plan = repo.finish_plan(&committable_ids)?;
+    let mut plan = repo.finish_plan(&committable_ids)?;
+    // Finding 300: a done spec held back because its worktree was skipped
+    // says so, not "not done yet".
+    let in_skipped: Vec<String> =
+        plan.in_progress
+            .iter()
+            .filter_map(|(p, spec)| {
+                folds.held.get(spec).map(|(wt, why)| {
+                    format!("{p} (spec {spec}): its worktree {wt} was skipped, {why}")
+                })
+            })
+            .collect();
+    plan.in_progress.retain(|(_, spec)| !folds.holds(spec));
     print_finish_left_out(repo.root(), &plan, include_unsealed);
+    if !in_skipped.is_empty() {
+        println!();
+        println!(
+            "{}",
+            format!(
+                "Left out: in a worktree that was skipped ({}):",
+                in_skipped.len()
+            )
+            .yellow()
+            .bold()
+        );
+        for l in &in_skipped {
+            println!("  {}  {l}", "·".yellow());
+        }
+    }
 
     if dry_run {
+        folds.print_block();
         println!();
         println!("{}", "DRY RUN — no changes made.".yellow().bold());
         println!();
@@ -5846,8 +5935,8 @@ fn cmd_finish(
             println!("  {f}");
         }
         // Ruling (CC): a dry run that would skip a worktree exits 1 too.
-        if let Some(line) = folds.skipped_line(committable.len()) {
-            return Err(format!("dry run: {line}").into());
+        if let Some(e) = folds.closing(committable.len(), true) {
+            return Err(Box::new(e));
         }
         return Ok(());
     }
@@ -5908,14 +5997,11 @@ fn cmd_finish(
     if let Some(line) = generated_untracked_line(repo.root()) {
         println!("  {} {line}", "·".dimmed());
     }
-    if landed > 0 {
-        for (id, _, _, _) in &folds.converged {
-            println!(
-                "  {} {id} converged; the branch and worktree can be removed",
-                "·".dimmed()
-            );
-        }
-    }
+    // Sprint 12 item 2: the commit carried the converge seals (finding 299:
+    // only now are they no longer pending), then the "Worktrees" block.
+    folds.committed(&repo);
+    folds.print_block();
+    folds.print_removable();
 
     // WV.6: Workspace cleanup after successful commit.
     if !non_main_ws.is_empty() {
@@ -6045,8 +6131,8 @@ fn cmd_finish(
     println!("  {} Run `git push` when ready.", "→".dimmed());
 
     // Ruling (CC): a skipped worktree is never a silent half success.
-    if let Some(line) = folds.skipped_line(landed) {
-        return Err(line.into());
+    if let Some(e) = folds.closing(landed, false) {
+        return Err(Box::new(e));
     }
     Ok(())
 }
@@ -7030,6 +7116,9 @@ fn cmd_show(
                 TaskStatus::Blocked => status_str.red(),
             };
             println!("  {} {}", "status:".dimmed(), status_colored);
+            for (label, value) in worktree_seal_lines(&seal) {
+                println!("  {} {value}", format!("{label}:").dimmed());
+            }
             if seal.verification.tests_passed.is_some()
                 || seal.verification.tests_failed.is_some()
                 || seal.verification.linted

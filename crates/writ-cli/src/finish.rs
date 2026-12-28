@@ -645,135 +645,249 @@ fn scratch_dir(root: &Path) -> PathBuf {
     std::env::temp_dir().join(format!("writ-finish-check-{:016x}", hasher.finish()))
 }
 
+/// A command's last line when it exits 1 on purpose with nothing wrong in
+/// writ (ruling, 2026-12-28): printed as is, with no "error:" prefix.
+#[derive(Debug)]
+pub struct PlainExit(pub String);
+
+impl std::fmt::Display for PlainExit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for PlainExit {}
+
+/// A worktree whose work this finish converged (or, in a dry run, would).
+#[derive(Debug, Clone)]
+pub struct ConvergedWorktree {
+    pub workspace: String,
+    pub id: String,
+    pub branch: Option<String>,
+    /// The converge seal (empty in a dry run).
+    pub seal: String,
+    pub right: String,
+    pub gone: bool,
+}
+
+/// A worktree this finish skipped.
+#[derive(Debug, Clone)]
+pub struct SkippedWorktree {
+    pub id: String,
+    pub paths: Vec<String>,
+    pub word: &'static str,
+}
+
 /// Sprint 12 item 2: what folding the git worktrees did at this finish.
 #[derive(Debug, Default)]
 pub struct WorktreeFolds {
-    /// Folded worktrees: (git worktree id, branch, converge seal, right seal).
-    pub converged: Vec<(String, Option<String>, String, String)>,
-    /// Skipped worktrees: (git worktree id, paths), in order.
-    pub skipped: Vec<(String, Vec<String>, &'static str)>,
-    /// Specs of skipped worktrees: done, left uncommitted.
-    pub held_specs: std::collections::HashSet<String>,
+    pub converged: Vec<ConvergedWorktree>,
+    pub skipped: Vec<SkippedWorktree>,
+    /// Specs of skipped worktrees, held back: spec -> (worktree id, reason).
+    pub held: std::collections::BTreeMap<String, (String, &'static str)>,
+    /// Lines of the "Worktrees" block, in order.
+    lines: Vec<String>,
 }
 
 impl WorktreeFolds {
-    /// Commit body lines (agreed wording): one per folded and per skipped
-    /// worktree.
+    /// Whether a spec is held back because its worktree was skipped.
+    pub fn holds(&self, spec: &str) -> bool {
+        self.held.contains_key(spec)
+    }
+
+    /// Commit body lines: one per converged and per skipped worktree.
     pub fn body_lines(&self) -> Vec<String> {
         let mut out: Vec<String> = self
             .converged
             .iter()
-            .map(|(id, branch, seal, right)| {
-                let b = branch
+            .map(|c| {
+                let b = c
+                    .branch
                     .as_deref()
                     .map(|b| format!(" (branch {b})"))
                     .unwrap_or_default();
                 format!(
-                    "Converged worktree {id}{b}: seal {}, from {}",
-                    &seal[..12.min(seal.len())],
-                    &right[..12.min(right.len())]
+                    "Converged worktree {}{b}: seal {}, from {}",
+                    c.id,
+                    &c.seal[..12.min(c.seal.len())],
+                    &c.right[..12.min(c.right.len())]
                 )
             })
             .collect();
         out.extend(
             self.skipped
                 .iter()
-                .map(|(id, _, word)| format!("Not converged: {id} ({word})")),
+                .map(|s| format!("Not converged: {} ({})", s.id, s.word)),
         );
         out
     }
 
-    /// The last line when a worktree was skipped (ruling: plain, and finish
-    /// exits 1 so scripts notice). `None` when nothing was skipped.
-    pub fn skipped_line(&self, committed: usize) -> Option<String> {
+    /// The "Worktrees" block on stdout (nothing when there were none).
+    pub fn print_block(&self) {
+        if self.lines.is_empty() {
+            return;
+        }
+        println!();
+        println!("{}", "Worktrees:".bold());
+        for l in &self.lines {
+            println!("{l}");
+        }
+    }
+
+    /// After the commit: "<id> converged; the branch and worktree can be
+    /// removed", never for a worktree whose path is gone.
+    pub fn print_removable(&self) {
+        for c in self.converged.iter().filter(|c| !c.gone) {
+            println!(
+                "  {} {} converged; the branch and worktree can be removed",
+                "·".dimmed(),
+                c.id
+            );
+        }
+    }
+
+    /// The closing line when a worktree was skipped (exit 1, no prefix).
+    pub fn closing(&self, specs: usize, dry_run: bool) -> Option<PlainExit> {
         if self.skipped.is_empty() {
             return None;
         }
         let list: Vec<String> = self
             .skipped
             .iter()
-            .map(|(id, paths, _)| {
-                if paths.is_empty() {
-                    id.clone()
+            .map(|s| {
+                if s.paths.is_empty() {
+                    s.id.clone()
                 } else {
-                    format!("{id} ({})", paths.join(", "))
+                    format!("{} ({})", s.id, s.paths.join(", "))
                 }
             })
             .collect();
-        Some(format!(
-            "committed {committed} spec(s); {} worktree(s) skipped: {}; exit 1 so scripts notice",
+        let (did, skip) = if dry_run {
+            ("would commit", "skip")
+        } else {
+            ("committed", "skipped")
+        };
+        Some(PlainExit(format!(
+            "finish {did} {specs} spec(s) and {skip} {} worktree(s): {}; see the lines above",
             self.skipped.len(),
             list.join(", ")
-        ))
+        )))
+    }
+
+    /// After a successful commit: forget the pending converge seals it
+    /// carried (finding 299).
+    pub fn committed(&self, repo: &Repository) {
+        for c in &self.converged {
+            writ_core::convergence::worktree::clear_pending_converged(repo, &c.workspace);
+        }
     }
 }
 
 /// Sprint 12 item 2: fold every git worktree's done work into main before
-/// finish stages. A worktree that cannot fold is skipped with one line on
-/// stderr and its specs are held back; a removed worktree folds from the
-/// store with a note. With `dry_run` nothing is written: the same lines say
-/// what a finish would do.
+/// finish stages. Nothing is printed here: the "Worktrees" block is printed
+/// by the caller (before "DRY RUN", or after the commit). A worktree that
+/// cannot fold is skipped and its specs held back; a removed worktree folds
+/// from the store. Converge seals a failed commit left behind are carried
+/// (finding 299). With `dry_run` nothing is written.
 pub fn fold_worktrees(repo: &mut Repository, dry_run: bool) -> CliResult<WorktreeFolds> {
     use writ_core::convergence::worktree::{
-        apply_worktree_fold, git_worktree_workspaces, plan_worktree_fold, record_skip, FoldOutcome,
+        apply_worktree_fold, git_worktree_workspaces, pending_converged, plan_worktree_fold,
+        record_skip, FoldOutcome,
     };
     let mut out = WorktreeFolds::default();
     for ws in git_worktree_workspaces(repo) {
+        // Finding 299: converge seals an earlier finish wrote before its
+        // commit failed are this finish's to commit.
+        for p in pending_converged(repo, &ws) {
+            out.lines
+                .push(converged_line(&p.id_dir(), &p.files, p.gone, dry_run));
+            out.converged.push(ConvergedWorktree {
+                workspace: ws.clone(),
+                id: p.worktree.clone(),
+                branch: p.branch.clone(),
+                seal: p.seal.clone(),
+                right: p.right_seal.clone(),
+                gone: p.gone,
+            });
+        }
         let Some(plan) = plan_worktree_fold(repo, &ws)? else {
             continue;
         };
-        if let Some(note) = plan.note() {
-            println!("  {} {note}", "·".dimmed());
-        }
         match &plan.outcome {
             FoldOutcome::Unchanged => {
-                println!(
-                    "  {} worktree {}: nothing new to converge",
-                    "·".dimmed(),
-                    plan.worktree
-                );
                 if !dry_run {
                     record_skip(repo, &ws, None);
                 }
             }
             FoldOutcome::Folded { files } => {
                 let right = plan.right_seal.clone().unwrap_or_default();
-                let base = plan.base_commit.clone().unwrap_or_default();
-                if dry_run {
-                    println!(
-                        "  {} worktree {}: would converge {} file(s) from seal {} (base {})",
-                        "→".dimmed(),
-                        plan.worktree,
-                        files.len(),
-                        &right[..12.min(right.len())],
-                        &base[..12.min(base.len())]
-                    );
-                    continue;
-                }
-                let seal = apply_worktree_fold(repo, &plan)?
-                    .ok_or("a folded plan made no converge seal")?;
-                record_skip(repo, &ws, None);
-                println!(
-                    "  {} worktree {}: converged {} file(s) from seal {} (base {})",
-                    "✓".green(),
-                    plan.worktree,
-                    files.len(),
-                    &right[..12.min(right.len())],
-                    &base[..12.min(base.len())]
-                );
-                out.converged
-                    .push((plan.worktree.clone(), plan.branch.clone(), seal.id, right));
+                let names: Vec<String> = files.keys().cloned().collect();
+                let id_dir = (plan.worktree.clone(), plan.dir.clone());
+                out.lines
+                    .push(converged_line(&id_dir, &names, plan.path_gone, dry_run));
+                let seal = if dry_run {
+                    String::new()
+                } else {
+                    let s = apply_worktree_fold(repo, &plan)?
+                        .ok_or("a folded plan made no converge seal")?;
+                    record_skip(repo, &ws, None);
+                    s.id
+                };
+                out.converged.push(ConvergedWorktree {
+                    workspace: ws.clone(),
+                    id: plan.worktree.clone(),
+                    branch: plan.branch.clone(),
+                    seal,
+                    right,
+                    gone: plan.path_gone,
+                });
             }
             FoldOutcome::Skipped(skip) => {
-                eprintln!("{}", skip.line());
+                out.lines.push(format!("  {} {}", "✗".red(), skip.line()));
                 if !dry_run {
                     record_skip(repo, &ws, Some(skip));
                 }
-                out.held_specs.extend(plan.specs.iter().cloned());
-                out.skipped
-                    .push((plan.worktree.clone(), skip.paths.clone(), skip.word()));
+                for s in &plan.specs {
+                    out.held
+                        .insert(s.clone(), (plan.worktree.clone(), skip.word()));
+                }
+                out.skipped.push(SkippedWorktree {
+                    id: plan.worktree.clone(),
+                    paths: skip.paths.clone(),
+                    word: skip.word(),
+                });
             }
         }
     }
     Ok(out)
+}
+
+/// One converged worktree's line in the "Worktrees" block (agreed wording).
+fn converged_line(
+    id_dir: &(String, String),
+    files: &[String],
+    gone: bool,
+    dry_run: bool,
+) -> String {
+    let (id, dir) = id_dir;
+    let files = files.join(", ");
+    let gone_tail = "; its path is gone; anything it left unsealed is lost with it";
+    match (dry_run, gone) {
+        (true, false) => format!(
+            "  {} would commit {files} from worktree {id} ({dir})",
+            "→".dimmed()
+        ),
+        (true, true) => format!(
+            "  {} would commit {files} from worktree {id} ({dir}){gone_tail}",
+            "→".dimmed()
+        ),
+        (false, false) => format!(
+            "  {} worktree {id} ({dir}): committed what it sealed ({files})",
+            "✓".green()
+        ),
+        (false, true) => format!(
+            "  {} worktree {id} ({dir}): its path is gone; committed what it sealed ({files}); anything it left unsealed is lost with it",
+            "✓".green()
+        ),
+    }
 }

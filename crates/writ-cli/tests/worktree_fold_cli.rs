@@ -272,19 +272,6 @@ impl Project {
         self.git(&self.main, &["show", &format!("HEAD:{rel}")])
     }
 
-    /// The newest seal on main's own chain (`writ log` in main, no --all).
-    fn main_head_seal(&self) -> String {
-        let out = self.writ(
-            &self.main,
-            None,
-            &["log", "--format", "json", "--limit", "1"],
-        );
-        serde_json::from_slice::<Value>(&out.stdout).unwrap()[0]["id"]
-            .as_str()
-            .unwrap()
-            .to_string()
-    }
-
     /// `writ finish -y` in main as a person.
     fn finish(&self) -> Output {
         self.writ(&self.main, None, &["finish", "-y"])
@@ -565,9 +552,17 @@ fn a_conflicting_worktree_is_skipped_whole_with_one_line_and_the_rest_lands() {
         "a.txt",
         &numbered("a", &[(5, "a 5 from main")]),
     );
-    let main_seal = p.main_head_seal();
+    // L12: the newest main seal that changed the path (sm's), never a
+    // converge seal.
+    let main_seal = p
+        .seals()
+        .into_iter()
+        .find(|s| s["spec_id"] == "sm")
+        .and_then(|s| s["id"].as_str().map(str::to_string))
+        .expect("sm's seal");
     let out = p.finish();
     let err = stderr(&out);
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
     let mut f = Failures::default();
     f.check(out.status.code() == Some(1), || {
         format!("finish exits 1:\n{}", text(&out))
@@ -586,20 +581,29 @@ fn a_conflicting_worktree_is_skipped_whole_with_one_line_and_the_rest_lands() {
     f.check(p.head_file("c.txt").contains("c 9 from wt-y"), || {
         format!("wt-y lands:\n{}", p.head_file("c.txt"))
     });
+    // The Worktrees block on stdout (CC's rulings on the 0.4.8-fold-ux
+    // review, agreed with Haris): one line, the worktree's directory, the
+    // line numbers, and a fix that works on sealed, uncommitted edits.
     let want = format!(
-        "worktree wt-x not converged: changed in main (seal {}) and in wt-x (seal {}): a.txt lines ",
+        "  ✗ worktree wt-x (../wt-x) not converged: changed in main (seal {}) and in wt-x (seal {}): a.txt line 5; in ../wt-x, take main's a.txt line 5 into your copy and seal it, then finish again",
         short(&main_seal),
         short(&x_seal)
     );
-    let lines: Vec<&str> = err
-        .lines()
-        .filter(|l| l.starts_with("worktree wt-x not converged:"))
-        .collect();
+    f.check(stdout.lines().filter(|l| *l == want).count() == 1, || {
+        format!("one stdout line {want:?}\n--- stdout\n{stdout}")
+    });
+    f.check(stdout.contains("\nWorktrees:\n"), || {
+        format!("a Worktrees: block:\n{stdout}")
+    });
+    // stderr holds only the closing line: no "error:" prefix, exit 1.
+    let closing =
+        "finish committed 2 spec(s) and skipped 1 worktree(s): wt-x (a.txt); see the lines above";
+    f.check(err.lines().filter(|l| *l == closing).count() == 1, || {
+        format!("stderr closes with {closing:?}\n--- stderr\n{err}")
+    });
     f.check(
-        lines.len() == 1
-            && lines[0].starts_with(&want)
-            && lines[0].ends_with("; rebase it on main and seal, then finish again"),
-        || format!("one stderr line {want:?}...; got {lines:?}\n--- stderr\n{err}"),
+        !err.contains("not converged") && !err.contains("error:"),
+        || format!("stderr has no skip line and no 'error:':\n{err}"),
     );
     let body = p.git(&p.main, &["log", "-1", "--format=%B"]);
     f.check(
@@ -651,9 +655,28 @@ fn a_live_worktree_is_skipped_with_one_line() {
     f.check(out.status.code() == Some(1), || {
         format!("finish exits 1:\n{}", text(&out))
     });
-    let want = "worktree wt-live is live: spec 'open-x' is claimed by 'holder', which is still running; finish again after it stops";
-    f.check(err.lines().filter(|l| *l == want).count() == 1, || {
-        format!("one stderr line {want:?}\n--- stderr\n{err}")
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let want = "  ✗ worktree wt-live (../wt-live) is live: spec 'open-x' is claimed by 'holder', which is still running; finish again after it stops";
+    f.check(stdout.lines().filter(|l| *l == want).count() == 1, || {
+        format!("one stdout line {want:?}\n--- stdout\n{stdout}")
+    });
+    // 300: the done spec left out says why, not "not done yet".
+    for line in [
+        "Left out: in a worktree that was skipped (1):",
+        "  ·  a.txt (spec sx): its worktree wt-live was skipped, live claim",
+        "  ⚠ open-x (claimed by a running process)",
+    ] {
+        f.check(stdout.lines().any(|l| l == line), || {
+            format!("stdout has {line:?}\n--- stdout\n{stdout}")
+        });
+    }
+    f.check(!stdout.contains("not done yet"), || {
+        format!("300: sx is done; no 'not done yet':\n{stdout}")
+    });
+    let closing =
+        "finish committed 1 spec(s) and skipped 1 worktree(s): wt-live; see the lines above";
+    f.check(err.lines().filter(|l| *l == closing).count() == 1, || {
+        format!("stderr closes with {closing:?}\n--- stderr\n{err}")
     });
     f.check(!p.head_file("a.txt").contains("a 2 from wt-live"), || {
         format!(
@@ -663,6 +686,127 @@ fn a_live_worktree_is_skipped_with_one_line() {
     });
     f.check(p.head_file("c.txt").contains("c 3 from wt-ok"), || {
         format!("the other worktree lands:\n{}", p.head_file("c.txt"))
+    });
+    f.assert_none();
+}
+
+/// Finding 299: the first finish folds the worktree and then its commit
+/// fails (no git identity); the retry commits what the worktree sealed,
+/// says so, and the body keeps its Converged line, never "nothing new to
+/// converge".
+#[test]
+fn a_finish_retried_after_a_failed_commit_still_reports_the_fold() {
+    let p = Project::new("f299");
+    let sib = p.sibling("wt-sib", "wt-sib");
+    let sib_seal = p.sealed_and_done(
+        &sib,
+        "sib",
+        "sib",
+        "a.txt",
+        &format!("{}sib line 11\n", numbered("a", &[])),
+    );
+    p.git(&p.main, &["config", "--unset", "user.name"]);
+    p.git(&p.main, &["config", "--unset", "user.email"]);
+    let before = p.head();
+    let first = p.finish();
+    assert!(
+        !first.status.success() && p.head() == before,
+        "fixture: the first commit fails with no git identity:\n{}",
+        text(&first)
+    );
+    p.git(&p.main, &["config", "user.name", "fixture"]);
+    p.git(
+        &p.main,
+        &["config", "user.email", "fixture@example.invalid"],
+    );
+    let retry = p.finish();
+    let stdout = String::from_utf8_lossy(&retry.stdout).to_string();
+    let mut f = Failures::default();
+    f.check(retry.status.success() && p.head() != before, || {
+        format!("the retry commits:\n{}", text(&retry))
+    });
+    let line = "  ✓ worktree wt-sib (../wt-sib): committed what it sealed (a.txt)";
+    f.check(stdout.lines().any(|l| l == line), || {
+        format!("the retry says {line:?}\n{stdout}")
+    });
+    f.check(!text(&retry).contains("nothing new to converge"), || {
+        format!(
+            "never 'nothing new to converge' while a fold is pending:\n{}",
+            text(&retry)
+        )
+    });
+    let body = p.git(&p.main, &["log", "-1", "--format=%B"]);
+    let conv = format!("Converged worktree wt-sib (branch wt-sib): seal ");
+    f.check(
+        body.contains(&conv) && body.contains(&format!(", from {}", short(&sib_seal))),
+        || format!("the body keeps the Converged line:\n{body}"),
+    );
+    f.check(p.head_file("a.txt").contains("sib line 11"), || {
+        format!("the worktree's line lands:\n{}", p.head_file("a.txt"))
+    });
+    f.assert_none();
+}
+
+/// The dry run prints the same Worktrees block: → for what it would
+/// commit (no base hash), ✗ for a skip, and the closing line on stderr.
+#[test]
+fn the_dry_run_prints_the_worktrees_block_and_its_closing_line() {
+    let p = Project::new("dry-block");
+    let ok = p.sibling("wt-ok", "wt-ok");
+    let live = p.sibling("wt-live", "wt-live");
+    p.sealed_and_done(
+        &ok,
+        "ao",
+        "so",
+        "c.txt",
+        &numbered("c", &[(3, "c 3 from wt-ok")]),
+    );
+    p.sealed_and_done(
+        &live,
+        "al",
+        "sl",
+        "b.txt",
+        &numbered("b", &[(2, "b 2 from wt-live")]),
+    );
+    p.ok(
+        &live,
+        Some("holder"),
+        &[
+            "spec",
+            "add",
+            "--id",
+            "open-l",
+            "--title",
+            "still working",
+            "--claim",
+        ],
+    );
+    let out = p.writ(&p.main, None, &["finish", "--dry-run"]);
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let err = stderr(&out);
+    let mut f = Failures::default();
+    f.check(out.status.code() == Some(1), || {
+        format!("the dry run exits 1:\n{}", text(&out))
+    });
+    for line in [
+        "Worktrees:",
+        "  → would commit c.txt from worktree wt-ok (../wt-ok)",
+        "  ✗ worktree wt-live (../wt-live) is live: spec 'open-l' is claimed by 'holder', which is still running; finish again after it stops",
+    ] {
+        f.check(stdout.lines().any(|l| l == line), || format!("stdout has {line:?}\n{stdout}"));
+    }
+    let block = stdout.find("Worktrees:").unwrap_or(usize::MAX);
+    let dry = stdout.find("DRY RUN").unwrap_or(0);
+    f.check(block < dry, || {
+        format!("the block comes before DRY RUN:\n{stdout}")
+    });
+    f.check(!stdout.contains("(base "), || {
+        format!("no base hash in human output:\n{stdout}")
+    });
+    let closing =
+        "finish would commit 1 spec(s) and skip 1 worktree(s): wt-live; see the lines above";
+    f.check(err.lines().filter(|l| *l == closing).count() == 1, || {
+        format!("stderr closes with {closing:?}\n--- stderr\n{err}")
     });
     f.assert_none();
 }

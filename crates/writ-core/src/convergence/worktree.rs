@@ -85,6 +85,18 @@ pub struct Skip {
     /// Main's HEAD seal and the worktree's newest seal (conflict line).
     pub left_seal: Option<String>,
     pub right_seal: Option<String>,
+    /// The worktree's directory as the user sees it from the main checkout
+    /// (`../wt-x`, `.claude/worktrees/cc`), when known.
+    pub dir: Option<String>,
+}
+
+/// "line 5" or "lines 5 to 7".
+fn lines_label(a: usize, b: usize) -> String {
+    if a == b {
+        format!("line {a}")
+    } else {
+        format!("lines {a} to {b}")
+    }
 }
 
 fn short12(id: &str) -> &str {
@@ -92,11 +104,21 @@ fn short12(id: &str) -> &str {
 }
 
 impl Skip {
+    /// "worktree <id> (<dir>)".
+    pub fn label(&self) -> String {
+        match &self.dir {
+            Some(d) => format!("worktree {} ({d})", self.worktree),
+            None => format!("worktree {}", self.worktree),
+        }
+    }
+
     /// The one line finish prints for this worktree (wording agreed with the
-    /// CLI assertions' owner, 2026-12-27).
+    /// CLI assertions' owner; rulings of 2026-12-28 on the 0.4.8 fold review).
     pub fn line(&self) -> String {
+        let who = self.label();
         let id = &self.worktree;
         let paths = self.paths.join(", ");
+        let at_dir = self.dir.as_deref().unwrap_or(id.as_str());
         match &self.reason {
             SkipReason::Conflict { regions } => {
                 let main = match &self.left_seal {
@@ -109,35 +131,37 @@ impl Skip {
                 };
                 let at: Vec<String> = regions
                     .iter()
-                    .map(|(p, a, b)| format!("{p} lines {a} to {b}"))
+                    .map(|(p, a, b)| format!("{p} {}", lines_label(*a, *b)))
                     .collect();
                 format!(
-                    "worktree {id} not converged: changed in {main} and in {here}: {}; rebase it on main and seal, then finish again",
-                    at.join(", ")
+                    "{who} not converged: changed in {main} and in {here}: {}; in {at_dir}, take main's {} into your copy and seal it, then finish again",
+                    at.join(", "),
+                    at.join(" and ")
                 )
             }
             SkipReason::WouldLoseLines => {
                 let n: usize = self.losses.iter().map(|l| l.lines.len()).sum();
                 format!(
-                    "worktree {id} not converged: merging it would drop {n} sealed line(s) in {paths}; nothing was written"
+                    "{who} not converged: merging it would drop {n} sealed line(s) in {paths}; nothing was written"
                 )
             }
-            SkipReason::Unsealed => format!(
-                "worktree {id} has unsealed changes: {paths}; seal them, then finish again"
-            ),
+            SkipReason::Unsealed => {
+                format!("{who} has unsealed changes: {paths}; seal them, then finish again")
+            }
             SkipReason::NotThisWorktree { path } => format!(
-                "worktree {id} not converged: its path {path} is no longer a git worktree of this checkout; seal its work there, then finish again"
+                "{who} not converged: its path {path} is no longer a git worktree of this checkout; seal its work there, then finish again"
             ),
             SkipReason::NoBase => format!(
-                "worktree {id} not converged: the commit its last seal recorded is no longer in git, so there is no base to merge from"
+                "{who} not converged: the commit its last seal recorded is no longer in git, so there is no base to merge from"
             ),
             SkipReason::LiveClaim { spec, holder } => format!(
-                "worktree {id} is live: spec '{spec}' is claimed by '{holder}', which is still running; finish again after it stops"
+                "{who} is live: spec '{spec}' is claimed by '{holder}', which is still running; finish again after it stops"
             ),
         }
     }
 
-    /// The reason in one word, for the receipt's "Not converged" entry.
+    /// The reason in a few words, for the receipt's "Not converged" entry
+    /// and finish's left out list.
     pub fn word(&self) -> &'static str {
         match self.reason {
             SkipReason::Conflict { .. } => "conflict",
@@ -145,7 +169,7 @@ impl Skip {
             SkipReason::Unsealed => "unsealed changes",
             SkipReason::NotThisWorktree { .. } => "not a worktree of this checkout",
             SkipReason::NoBase => "no base",
-            SkipReason::LiveClaim { .. } => "live",
+            SkipReason::LiveClaim { .. } => "live claim",
         }
     }
 }
@@ -189,6 +213,7 @@ pub fn skip_before_fold(worktree: &str, facts: PreFold<'_>) -> Option<Skip> {
         losses: Vec::new(),
         left_seal: None,
         right_seal: None,
+        dir: None,
     };
     if let Some(path) = facts.not_this_worktree {
         return Some(skip(
@@ -279,6 +304,7 @@ pub fn fold_worktree(input: &FoldInput) -> FoldOutcome {
             losses: Vec::new(),
             left_seal: input.left_seal.clone(),
             right_seal: input.right_seal.clone(),
+            dir: None,
         });
     }
     // Survival of the fold: every side's additions over the base are in the
@@ -314,6 +340,7 @@ pub fn fold_worktree(input: &FoldInput) -> FoldOutcome {
             losses,
             left_seal: input.left_seal.clone(),
             right_seal: input.right_seal.clone(),
+            dir: None,
         });
     }
     if files.is_empty() {
@@ -380,22 +407,136 @@ pub struct WorktreeFoldPlan {
     /// The merge base used, when it could be read.
     pub base_commit: Option<String>,
     /// The worktree's recorded path is gone (removed): the fold runs from
-    /// the store, and finish prints [`WorktreeFoldPlan::note`].
+    /// the store.
     pub path_gone: bool,
+    /// The worktree's directory relative to the main checkout.
+    pub dir: String,
     pub outcome: FoldOutcome,
 }
 
 impl WorktreeFoldPlan {
-    /// The one line finish prints when the worktree was removed before it
-    /// (a note: never a skip, never the exit code).
-    pub fn note(&self) -> Option<String> {
-        self.path_gone.then(|| {
-            format!(
-                "worktree {}: its path is gone; folded what it sealed; anything it left unsealed is lost with it",
-                self.worktree
-            )
-        })
+    /// "worktree <id> (<dir>)".
+    pub fn label(&self) -> String {
+        format!("worktree {} ({})", self.worktree, self.dir)
     }
+}
+
+/// `path` relative to `from` for display: `../wt-x`, `.claude/worktrees/cc`,
+/// or `path` itself when they share no ancestor.
+pub fn display_relative(from: &std::path::Path, path: &std::path::Path) -> String {
+    // A removed worktree's path no longer exists: canonicalize its nearest
+    // existing ancestor and keep the rest, so /var and /private/var agree.
+    let canon = |p: &std::path::Path| {
+        let mut base = p.to_path_buf();
+        let mut rest: Vec<std::ffi::OsString> = Vec::new();
+        loop {
+            if let Ok(c) = base.canonicalize() {
+                return rest.iter().rev().fold(c, |acc, r| acc.join(r));
+            }
+            match (base.parent(), base.file_name()) {
+                (Some(parent), Some(name)) => {
+                    rest.push(name.to_os_string());
+                    base = parent.to_path_buf();
+                }
+                _ => return p.to_path_buf(),
+            }
+        }
+    };
+    let (from, path) = (canon(from), canon(path));
+    let a: Vec<_> = from.components().collect();
+    let b: Vec<_> = path.components().collect();
+    let common = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    if common == 0 {
+        return path.display().to_string();
+    }
+    let mut parts: Vec<String> = std::iter::repeat_n("..".to_string(), a.len() - common).collect();
+    parts.extend(
+        b[common..]
+            .iter()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned()),
+    );
+    if parts.is_empty() {
+        ".".to_string()
+    } else {
+        parts.join("/")
+    }
+}
+
+/// A converge seal written by a finish whose commit has not happened yet
+/// (finding 299: the commit can fail after the fold).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PendingConverged {
+    pub worktree: String,
+    pub dir: String,
+    #[serde(default)]
+    pub branch: Option<String>,
+    pub seal: String,
+    pub right_seal: String,
+    pub files: Vec<String>,
+    #[serde(default)]
+    pub gone: bool,
+}
+
+impl PendingConverged {
+    /// (worktree id, directory).
+    pub fn id_dir(&self) -> (String, String) {
+        (self.worktree.clone(), self.dir.clone())
+    }
+}
+
+/// `.writ/workspaces/<ws>/converged.json`: converge seals not yet in a
+/// commit.
+pub const PENDING_RECORD: &str = "converged.json";
+
+fn pending_path(repo: &crate::Repository, workspace: &str) -> std::path::PathBuf {
+    repo.writ_dir()
+        .join("workspaces")
+        .join(workspace)
+        .join(PENDING_RECORD)
+}
+
+/// The converge seals of `workspace` no commit has carried yet.
+pub fn pending_converged(repo: &crate::Repository, workspace: &str) -> Vec<PendingConverged> {
+    std::fs::read(pending_path(repo, workspace))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+/// Forget the pending converge seals of `workspace` (a commit carried them).
+pub fn clear_pending_converged(repo: &crate::Repository, workspace: &str) {
+    let _ = std::fs::remove_file(pending_path(repo, workspace));
+}
+
+fn add_pending_converged(
+    repo: &crate::Repository,
+    workspace: &str,
+    p: PendingConverged,
+) -> crate::error::WritResult<()> {
+    let mut all = pending_converged(repo, workspace);
+    all.push(p);
+    let b = serde_json::to_vec_pretty(&all)?;
+    crate::fsutil::atomic_write(&pending_path(repo, workspace), &b)
+}
+
+/// The newest seal on main's chain that changed any of `paths`, never a
+/// converge seal (finding 299: the conflict line names main's own edit).
+pub fn main_seal_changing(repo: &crate::Repository, paths: &[String]) -> Option<String> {
+    let head = std::fs::read_to_string(repo.writ_dir().join("workspaces/main/HEAD")).ok()?;
+    let mut current = Some(head.trim().to_string()).filter(|s| !s.is_empty());
+    let mut walked = 0;
+    while let Some(id) = current {
+        walked += 1;
+        if walked > 5000 {
+            return None;
+        }
+        let seal = repo.load_seal(&id).ok()?;
+        if seal.converged_from.is_none() && seal.changes.iter().any(|c| paths.contains(&c.path)) {
+            return Some(seal.id);
+        }
+        current = seal.parent.clone();
+    }
+    None
 }
 
 /// Workspaces of the store that are git worktrees, sorted.
@@ -495,6 +636,7 @@ pub fn plan_worktree_fold(
             .filter(|s| !s.is_empty()),
         base_commit: None,
         path_gone: false,
+        dir: display_relative(repo.root(), std::path::Path::new(&cfg.path)),
         outcome: FoldOutcome::Unchanged,
     };
 
@@ -561,6 +703,8 @@ pub fn plan_worktree_fold(
         base_readable: base.is_some(),
     };
     if let Some(skip) = skip_before_fold(&plan.worktree, facts) {
+        let mut skip = skip;
+        skip.dir = Some(plan.dir.clone());
         plan.outcome = FoldOutcome::Skipped(skip);
         return Ok(Some(plan));
     }
@@ -644,6 +788,12 @@ pub fn plan_worktree_fold(
         );
     }
     plan.outcome = fold_worktree(&input);
+    if let FoldOutcome::Skipped(skip) = &mut plan.outcome {
+        skip.dir = Some(plan.dir.clone());
+        if matches!(skip.reason, SkipReason::Conflict { .. }) {
+            skip.left_seal = main_seal_changing(repo, &skip.paths);
+        }
+    }
     Ok(Some(plan))
 }
 
@@ -713,7 +863,21 @@ pub fn apply_worktree_fold(
         false,
     );
     repo.set_converged_from(None);
-    Ok(Some(sealed?))
+    let sealed = sealed?;
+    add_pending_converged(
+        repo,
+        &plan.workspace,
+        PendingConverged {
+            worktree: plan.worktree.clone(),
+            dir: plan.dir.clone(),
+            branch: plan.branch.clone(),
+            seal: sealed.id.clone(),
+            right_seal: right.clone(),
+            files: paths.clone(),
+            gone: plan.path_gone,
+        },
+    )?;
+    Ok(Some(sealed))
 }
 
 /// `.writ/workspaces/<ws>/skipped.json`: the last finish that skipped this
@@ -845,7 +1009,7 @@ mod tests {
         let line = skip.line();
         assert_eq!(
             line,
-            "worktree wt-a not converged: changed in main (seal 111111111111) and in wt-a (seal aaaaaaaaaaaa): f.txt lines 3 to 3; rebase it on main and seal, then finish again"
+            "worktree wt-a not converged: changed in main (seal 111111111111) and in wt-a (seal aaaaaaaaaaaa): f.txt line 3; in wt-a, take main's f.txt line 3 into your copy and seal it, then finish again"
         );
         assert!(!line.contains(other), "{line}");
     }

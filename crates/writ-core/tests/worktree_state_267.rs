@@ -39,7 +39,10 @@ fn f267_worktree_state_lists_only_real_changes_and_seals_carry_origin() {
     git(&main, &["add", "-A"]);
     git(&main, &["commit", "-q", "-m", "base"]);
     Repository::init_project(&main).unwrap();
-    git(&main, &["worktree", "add", "-q", "-b", "feat-x", "../wt-one"]);
+    git(
+        &main,
+        &["worktree", "add", "-q", "-b", "feat-x", "../wt-one"],
+    );
     let wt = base.join("wt-one");
 
     let repo = Repository::discover(&wt).unwrap();

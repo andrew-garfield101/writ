@@ -1687,6 +1687,9 @@ pub fn audit(
     spec_ids: &[String],
     against: Against,
 ) -> crate::error::WritResult<AuditReport> {
+    if let Some(main) = main_checkout(repo) {
+        return audit_with(&main, spec_ids, against, None);
+    }
     audit_with(repo, spec_ids, against, None)
 }
 
@@ -1972,6 +1975,36 @@ pub fn audit_finish_plan(
     audit_finish(repo, spec_ids, &staged)
 }
 
+/// Sprint 12 item 2 (design section 3 rule 6): survival always judges from
+/// the main checkout, so committed specs are audited against main's HEAD
+/// (not a worktree branch that forked before them) and one cache and one
+/// anchor, keyed on main's HEAD, serve every checkout. `Some` when `repo`
+/// is open in a linked worktree and main opens.
+fn main_checkout(repo: &crate::Repository) -> Option<crate::Repository> {
+    let wt = repo.worktree()?;
+    crate::Repository::open(&wt.main_root).ok()
+}
+
+/// Sprint 12 item 2 (design section 3 rule 4): the checkout a spec's
+/// uncommitted work lives in: the workspace of its newest seal when that is
+/// a git worktree, else this checkout. `None` when that worktree's path is
+/// gone: its open work cannot be read anywhere (the sealed lines stay in
+/// the store, and finish folds them once the spec is done).
+fn checkout_of(repo: &crate::Repository, seals: &[Seal]) -> Option<std::path::PathBuf> {
+    let ws = seals
+        .iter()
+        .max_by_key(|s| s.timestamp)
+        .map(|s| s.workspace.as_str());
+    match ws
+        .filter(|w| *w != repo.active_workspace())
+        .and_then(|w| crate::workspace::WorkspaceConfig::load(repo.writ_dir(), w))
+        .filter(|c| c.is_git_worktree())
+    {
+        None => Some(repo.root().to_path_buf()),
+        Some(c) => Some(std::path::PathBuf::from(c.path)).filter(|p| p.is_dir()),
+    }
+}
+
 fn audit_with(
     repo: &crate::Repository,
     spec_ids: &[String],
@@ -2064,10 +2097,16 @@ fn audit_with(
                             .collect();
                     }
                 }
+                // Sprint 12 item 2, design section 3 rule 4: a spec whose
+                // seals were made in a git worktree is read from that
+                // worktree's files.
+                let Some(root) = checkout_of(repo, &seals) else {
+                    continue;
+                };
                 paths
                     .iter()
                     .filter_map(|p| {
-                        std::fs::read(repo.root().join(p.as_str()))
+                        std::fs::read(root.join(p.as_str()))
                             .ok()
                             .map(|c| (p.clone(), c))
                     })
@@ -2839,6 +2878,10 @@ fn audit_file(
         .zip(event_counts())
         .enumerate()
         .zip(shared.removals())
+        // Sprint 12 item 2, design section 3 rule 2: a converge seal is
+        // never evidence that a line was meant to go; a line a fold dropped
+        // stays lost.
+        .filter(|((_, (e, _)), _)| e.seal.converged_from.is_none())
         .filter_map(|((i, (e, have)), r)| Some((i, e.seal, have, r.clone()?)))
         .collect();
     for c in candidates {
@@ -3304,14 +3347,50 @@ pub fn state_key(repo: &crate::Repository, paths: &[String]) -> Option<String> {
     }
     // Finding 260: a moved git HEAD or a changed ignore file is a change.
     h.update(format!("i {}\n", ignore_key(repo)).as_bytes());
-    h.update(format!("g {}\n", git_head_key(repo.root())).as_bytes());
-    for p in paths {
-        match std::fs::metadata(repo.root().join(p)) {
-            Ok(m) => h.update(format!("f {p} {} {}\n", m.len(), mtime(&m)).as_bytes()),
-            Err(_) => h.update(format!("f {p} absent\n").as_bytes()),
-        };
+    // Sprint 12 item 2 (design section 3 rules 4 and 6): the key is main's,
+    // whichever checkout asks, and covers the audited paths in every git
+    // worktree too, so an edit in a worktree is a change.
+    let main_root = repo
+        .worktree()
+        .map(|w| w.main_root.clone())
+        .unwrap_or_else(|| repo.root().to_path_buf());
+    h.update(format!("g {}\n", git_head_key(&main_root)).as_bytes());
+    let mut roots = vec![main_root];
+    roots.extend(worktree_roots(repo));
+    for (i, root) in roots.iter().enumerate() {
+        if i > 0 {
+            h.update(format!("w {}\n", root.display()).as_bytes());
+        }
+        for p in paths {
+            match std::fs::metadata(root.join(p)) {
+                Ok(m) => h.update(format!("f {p} {} {}\n", m.len(), mtime(&m)).as_bytes()),
+                Err(_) => h.update(format!("f {p} absent\n").as_bytes()),
+            };
+        }
     }
     Some(h.finalize().to_hex().to_string())
+}
+
+/// The roots of the store's git worktree workspaces whose path exists,
+/// sorted (rule 4: their files are audited for their open specs).
+fn worktree_roots(repo: &crate::Repository) -> Vec<std::path::PathBuf> {
+    let Ok(rd) = std::fs::read_dir(repo.writ_dir().join("workspaces")) else {
+        return Vec::new();
+    };
+    let mut out: Vec<std::path::PathBuf> = rd
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            crate::workspace::WorkspaceConfig::load(
+                repo.writ_dir(),
+                &e.file_name().to_string_lossy(),
+            )
+        })
+        .filter(|c| c.is_git_worktree())
+        .map(|c| std::path::PathBuf::from(c.path))
+        .filter(|p| p.is_dir())
+        .collect();
+    out.sort();
+    out
 }
 
 /// Finding 260: git's HEAD commit as text, read from the files (no git
@@ -3407,9 +3486,81 @@ impl SurvivalRun {
 /// Every seal the store's history reaches, and the ids of seals it names
 /// that the store no longer holds (finding 261: after `gc run --committed`):
 /// [`crate::Repository::log_all_with_missing`] (finding 262 made the two one
-/// walk).
+/// walk) for the active workspace, then every other workspace's HEAD, spec
+/// heads and archived tips (sprint 12 item 2, design section 3 rule 5:
+/// seals made in a git worktree live on that worktree's workspace chain,
+/// and survival must see the same history from whichever checkout runs).
 pub fn store_seals(repo: &crate::Repository) -> crate::error::WritResult<(Vec<Seal>, Vec<String>)> {
-    repo.log_all_with_missing()
+    use crate::error::WritError;
+    let (mut all, mut missing) = repo.log_all_with_missing()?;
+    let ws_root = repo.writ_dir().join("workspaces");
+    let Ok(entries) = std::fs::read_dir(&ws_root) else {
+        return Ok((all, missing));
+    };
+    let mut names: Vec<String> = entries
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().is_dir())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n != repo.active_workspace())
+        .collect();
+    if names.is_empty() {
+        return Ok((all, missing));
+    }
+    names.sort();
+    let mut seen: HashSet<String> = all.iter().map(|s| s.id.clone()).collect();
+    seen.extend(missing.iter().cloned());
+    let tip = |p: std::path::PathBuf| -> Option<String> {
+        let t = std::fs::read_to_string(p).ok()?;
+        let t = t.trim();
+        (!t.is_empty()).then(|| t.to_string())
+    };
+    for name in names {
+        let dir = ws_root.join(&name);
+        let mut tips: Vec<String> = Vec::new();
+        tips.extend(tip(dir.join("HEAD")));
+        if let Ok(heads) = std::fs::read_dir(dir.join("heads")) {
+            let mut h: Vec<std::path::PathBuf> = heads
+                .filter_map(|e| e.ok())
+                .map(|e| e.path())
+                .filter(|p| !p.to_string_lossy().ends_with(".tmp"))
+                .collect();
+            h.sort();
+            tips.extend(h.into_iter().filter_map(tip));
+        }
+        if let Ok(t) = std::fs::read_to_string(dir.join("merged-heads")) {
+            tips.extend(
+                t.lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .map(String::from),
+            );
+        }
+        for start in tips {
+            let mut current = Some(start);
+            while let Some(id) = current {
+                if !seen.insert(id.clone()) {
+                    break;
+                }
+                match repo.load_seal(&id) {
+                    Ok(seal) => {
+                        current = seal.parent.clone();
+                        all.push(seal);
+                    }
+                    Err(WritError::ObjectNotFound(_)) => {
+                        missing.push(id);
+                        break;
+                    }
+                    // Another workspace's unreadable record ends that walk
+                    // only; this checkout's history was read above.
+                    Err(_) => break,
+                }
+            }
+        }
+    }
+    all.sort_by_key(|s| std::cmp::Reverse(s.timestamp));
+    missing.sort();
+    missing.dedup();
+    Ok((all, missing))
 }
 
 /// A seal `gc run --committed` archived, as `.writ/gc-log.jsonl` records it.
@@ -3739,6 +3890,9 @@ fn merge_judged(report: &mut AuditReport, spec_id: &str, files: Vec<FileSurvival
 /// result (committed ones against HEAD). Served from the cache when the
 /// state it saw has not changed.
 pub fn run_tier(repo: &crate::Repository) -> crate::error::WritResult<TierRun> {
+    if let Some(main) = main_checkout(repo) {
+        return run_tier(&main);
+    }
     let prev = SurvivalCache::load(repo);
     if let Some(c) = prev.as_ref().filter(|c| c.is_current(repo)) {
         return Ok(TierRun {

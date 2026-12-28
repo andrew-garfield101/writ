@@ -33,6 +33,24 @@
 # rule through git's common dir) and the worktree finish land. Not in CI yet.
 # Evidence and the 0.4.6 control: TEAM_WRIT_DOCS evidence/0.4.8-worktrees/.
 #
+# Reading a red check (sprint 12, Bri's review; CC's rulings 2026-12-27):
+# - Check 7 requires finish exit 0: a worktree finish skipped exits 1, and
+#   with both worktrees clean here nothing should be skipped.
+# - Check 9 reads "survival green" from the output, not the exit code alone:
+#   doctor's exit code also moves with unrelated yellow findings.
+# - Until finding 296 lands, `writ spec done` inside a worktree fails with
+#   "not a writ repository", so a red 7 to 9 before then is the setup step,
+#   not the fold.
+# - cc is one Claude Code session: its claim, its hook edit and its spec done
+#   run with that session's environment, so they share one identity (297 was
+#   this fixture claiming as one identity and firing the hook as another;
+#   withdrawn as a writ bug).
+# - The fold lines (Haris, item 2) are pinned in checks 7 and 8, copied from
+#   crates/writ-cli/tests/worktree_fold_cli.rs, including CC's ruled
+#   removed-worktree line "worktree <id>: its path is gone; folded what it
+#   sealed; anything it left unsealed is lost with it" (it never changes
+#   finish's exit code; check 7 still requires 0).
+#
 # Usage: worktree_survival.sh [WRIT_BIN] [SCRATCH_DIR]
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -72,8 +90,8 @@ def sh(cwd, *args, agent=None, claude=False, stdin=None, shell=False):
                        input=stdin, capture_output=True, text=True, shell=shell)
     return p.returncode, p.stdout + p.stderr
 
-def w(cwd, *args, agent=None):
-    return sh(cwd, WRIT, *args, agent=agent)
+def w(cwd, *args, agent=None, claude=False):
+    return sh(cwd, WRIT, *args, agent=agent, claude=claude)
 
 def seals(cwd):
     rc, out = w(cwd, "log", "--all", "--format", "json")
@@ -92,7 +110,10 @@ def writ_dirs():
 
 # --- project: main checkout, init -y, init files committed -----------------------
 M = D / "main"; M.mkdir()
-for a in (["git", "init", "-q", "-b", "main"],):
+# A git identity in the repo's own config: writ finish reads git config, not the
+# GIT_AUTHOR_* variables (without it finish exits 1 "git user not configured").
+for a in (["git", "init", "-q", "-b", "main"], ["git", "config", "user.name", "t"],
+          ["git", "config", "user.email", "t@localhost"]):
     sh(M, *a)
 (M / "a.txt").write_text("".join(f"line {i}\n" for i in range(1, 11)))
 (M / "b.txt").write_text("".join(f"row {i}\n" for i in range(1, 11)))
@@ -120,7 +141,10 @@ chk("3 hand seal in the sibling worktree lands in the main store as a.txt under 
     rc == 0 and paths_of(top) == ["a.txt"] and top.get("spec_id") == "sib", f"rc={rc} {out[:160]!r} top={paths_of(top)}")
 
 # 4: cc edits through the Claude Code hook, cwd = worktree (A2)
-w(CC, "spec", "add", "cc work", "--id", "cc", "--claim", agent="cc")
+# cc is a Claude Code session: its claim, its edit (the hook) and its spec done
+# all run with that session's environment (CLAUDECODE=1, session S), so they
+# resolve to one identity, as a stranger's session would.
+w(CC, "spec", "add", "cc work", "--id", "cc", "--claim", claude=True)
 (CC / "b.txt").write_text((CC / "b.txt").read_text() + "cc row 11\ncc row 12\n")
 settings = json.loads((CC / ".claude/settings.json").read_text())
 cmds = [h["command"] for e in settings["hooks"]["PostToolUse"] for h in e["hooks"] if "writ" in h["command"]]
@@ -145,21 +169,32 @@ chk("6 main checkout status lists nothing under .claude/worktrees/", ".claude/wo
 
 # close both specs inside their worktrees, remove cc's worktree, finish in main (A4)
 w(SIB, "spec", "done", "sib", "-s", "sib done", agent="sib")
-w(CC, "spec", "done", "cc", "-s", "cc done", agent="cc")
+w(CC, "spec", "done", "cc", "-s", "cc done", claude=True)
 sh(M, "git", "worktree", "remove", "--force", str(CC))
 head_before = sh(M, "git", "rev-parse", "HEAD")[1].strip()
 rc, out = w(M, "finish", "-y")
 head_after = sh(M, "git", "rev-parse", "HEAD")[1].strip()
 head_a = sh(M, "git", "show", "HEAD:a.txt")[1]
 head_b = sh(M, "git", "show", "HEAD:b.txt")[1]
-chk("7 finish in main commits the sibling worktree's sealed lines",
-    "sib line 11\nsib line 12\n" in head_a, f"finish rc={rc} {out[-200:]!r}")
-chk("8 finish in main commits the removed worktree's sealed lines (from the store)",
-    "cc row 11\ncc row 12\n" in head_b, f"HEAD:b.txt tail={head_b[-40:]!r}")
+body = sh(M, "git", "log", "-1", "--format=%B")[1]
+# Fold lines pinned from crates/writ-cli/tests/worktree_fold_cli.rs (item 2;
+# git's worktree id: wt-sib and cc). The removed worktree's line is CC's ruling.
+SIB_DONE = "wt-sib converged; the branch and worktree can be removed"
+SIB_BODY = "Converged worktree wt-sib (branch wt-sib): seal "
+CC_DONE = "cc converged; the branch and worktree can be removed"
+CC_BODY = "Converged worktree cc (branch worktree-cc): seal "
+CC_GONE = "worktree cc: its path is gone; folded what it sealed; anything it left unsealed is lost with it"
+chk("7 finish in main exits 0, commits the sibling worktree's sealed lines, and names the fold",
+    rc == 0 and "sib line 11\nsib line 12\n" in head_a and SIB_DONE in out and SIB_BODY in body,
+    f"finish rc={rc} done line={SIB_DONE in out} body line={SIB_BODY in body} {out[-200:]!r}")
+chk("8 finish in main commits the removed worktree's sealed lines (from the store) and says its path is gone",
+    "cc row 11\ncc row 12\n" in head_b and CC_GONE in out and CC_DONE in out and CC_BODY in body,
+    f"HEAD:b.txt tail={head_b[-40:]!r} gone line={CC_GONE in out} done line={CC_DONE in out} body line={CC_BODY in body}")
 files = sh(M, "git", "show", "--name-only", "--format=", "HEAD")[1]
 rc_s, out_s = w(M, "doctor", "--survival")
-chk("9 finish made a commit, it holds no .claude/worktrees/ path, and survival is green",
-    head_after != head_before and ".claude/worktrees/" not in files and rc_s == 0,
+chk("9 finish made a commit, it holds no .claude/worktrees/ path, and doctor --survival exits 0 saying \"survival green\"",
+    head_after != head_before and ".claude/worktrees/" not in files and rc_s == 0
+    and "survival green" in out_s,
     f"new commit={head_after != head_before} files={files.split()} survival rc={rc_s} {out_s[:160]!r}")
 
 # guards: must pass on any version

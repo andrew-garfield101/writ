@@ -644,3 +644,136 @@ fn scratch_dir(root: &Path) -> PathBuf {
     root.hash(&mut hasher);
     std::env::temp_dir().join(format!("writ-finish-check-{:016x}", hasher.finish()))
 }
+
+/// Sprint 12 item 2: what folding the git worktrees did at this finish.
+#[derive(Debug, Default)]
+pub struct WorktreeFolds {
+    /// Folded worktrees: (git worktree id, branch, converge seal, right seal).
+    pub converged: Vec<(String, Option<String>, String, String)>,
+    /// Skipped worktrees: (git worktree id, paths), in order.
+    pub skipped: Vec<(String, Vec<String>, &'static str)>,
+    /// Specs of skipped worktrees: done, left uncommitted.
+    pub held_specs: std::collections::HashSet<String>,
+}
+
+impl WorktreeFolds {
+    /// Commit body lines (agreed wording): one per folded and per skipped
+    /// worktree.
+    pub fn body_lines(&self) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .converged
+            .iter()
+            .map(|(id, branch, seal, right)| {
+                let b = branch
+                    .as_deref()
+                    .map(|b| format!(" (branch {b})"))
+                    .unwrap_or_default();
+                format!(
+                    "Converged worktree {id}{b}: seal {}, from {}",
+                    &seal[..12.min(seal.len())],
+                    &right[..12.min(right.len())]
+                )
+            })
+            .collect();
+        out.extend(
+            self.skipped
+                .iter()
+                .map(|(id, _, word)| format!("Not converged: {id} ({word})")),
+        );
+        out
+    }
+
+    /// The last line when a worktree was skipped (ruling: plain, and finish
+    /// exits 1 so scripts notice). `None` when nothing was skipped.
+    pub fn skipped_line(&self, committed: usize) -> Option<String> {
+        if self.skipped.is_empty() {
+            return None;
+        }
+        let list: Vec<String> = self
+            .skipped
+            .iter()
+            .map(|(id, paths, _)| {
+                if paths.is_empty() {
+                    id.clone()
+                } else {
+                    format!("{id} ({})", paths.join(", "))
+                }
+            })
+            .collect();
+        Some(format!(
+            "committed {committed} spec(s); {} worktree(s) skipped: {}; exit 1 so scripts notice",
+            self.skipped.len(),
+            list.join(", ")
+        ))
+    }
+}
+
+/// Sprint 12 item 2: fold every git worktree's done work into main before
+/// finish stages. A worktree that cannot fold is skipped with one line on
+/// stderr and its specs are held back; a removed worktree folds from the
+/// store with a note. With `dry_run` nothing is written: the same lines say
+/// what a finish would do.
+pub fn fold_worktrees(repo: &mut Repository, dry_run: bool) -> CliResult<WorktreeFolds> {
+    use writ_core::convergence::worktree::{
+        apply_worktree_fold, git_worktree_workspaces, plan_worktree_fold, record_skip, FoldOutcome,
+    };
+    let mut out = WorktreeFolds::default();
+    for ws in git_worktree_workspaces(repo) {
+        let Some(plan) = plan_worktree_fold(repo, &ws)? else {
+            continue;
+        };
+        if let Some(note) = plan.note() {
+            println!("  {} {note}", "·".dimmed());
+        }
+        match &plan.outcome {
+            FoldOutcome::Unchanged => {
+                println!(
+                    "  {} worktree {}: nothing new to converge",
+                    "·".dimmed(),
+                    plan.worktree
+                );
+                if !dry_run {
+                    record_skip(repo, &ws, None);
+                }
+            }
+            FoldOutcome::Folded { files } => {
+                let right = plan.right_seal.clone().unwrap_or_default();
+                let base = plan.base_commit.clone().unwrap_or_default();
+                if dry_run {
+                    println!(
+                        "  {} worktree {}: would converge {} file(s) from seal {} (base {})",
+                        "→".dimmed(),
+                        plan.worktree,
+                        files.len(),
+                        &right[..12.min(right.len())],
+                        &base[..12.min(base.len())]
+                    );
+                    continue;
+                }
+                let seal = apply_worktree_fold(repo, &plan)?
+                    .ok_or("a folded plan made no converge seal")?;
+                record_skip(repo, &ws, None);
+                println!(
+                    "  {} worktree {}: converged {} file(s) from seal {} (base {})",
+                    "✓".green(),
+                    plan.worktree,
+                    files.len(),
+                    &right[..12.min(right.len())],
+                    &base[..12.min(base.len())]
+                );
+                out.converged
+                    .push((plan.worktree.clone(), plan.branch.clone(), seal.id, right));
+            }
+            FoldOutcome::Skipped(skip) => {
+                eprintln!("{}", skip.line());
+                if !dry_run {
+                    record_skip(repo, &ws, Some(skip));
+                }
+                out.held_specs.extend(plan.specs.iter().cloned());
+                out.skipped
+                    .push((plan.worktree.clone(), skip.paths.clone(), skip.word()));
+            }
+        }
+    }
+    Ok(out)
+}

@@ -2104,16 +2104,11 @@ fn check_version_skew(root: &Path) -> Vec<DoctorFinding> {
     }
     let stale = crate::hooks::stale_managed_text(root);
     if !stale.is_empty() {
-        out.push(DoctorFinding::new(
-            CHECK_VERSION_SKEW,
-            Severity::Yellow,
-            format!(
-                "writ-managed agent instructions are older than this writ ({})",
-                env!("CARGO_PKG_VERSION")
-            ),
-            "writ init -y",
-            stale,
-        ));
+        let generated_by = crate::migrate::RepoVersion::load(&crate::locate::store_for(root))
+            .ok()
+            .flatten()
+            .and_then(|v| v.generated_by);
+        out.push(managed_text_skew(generated_by.as_deref(), stale));
     }
     let writs = writs_on_path(std::env::var_os("PATH").as_deref());
     if writs.len() > 1 {
@@ -2121,6 +2116,109 @@ fn check_version_skew(root: &Path) -> Vec<DoctorFinding> {
         out.push(path_skew_finding(&installs));
     }
     out
+}
+
+/// Bri's 0.4.6 observation: the generated hooks and instruction blocks
+/// differ from this writ's, and the message must say which side is newer.
+/// Written by a newer writ (`version.toml` `generated_by`): upgrade writ,
+/// since `writ init -y` here would rewrite them for the older one. Written
+/// by an older writ, or by one that did not record itself: `writ init -y`.
+fn managed_text_skew(generated_by: Option<&str>, paths: Vec<String>) -> DoctorFinding {
+    let ours = env!("CARGO_PKG_VERSION");
+    let order = generated_by
+        .and_then(parse_version)
+        .zip(parse_version(ours))
+        .map(|(g, o)| g.cmp(&o));
+    match generated_by {
+        Some(g) if order == Some(std::cmp::Ordering::Greater) => DoctorFinding::new(
+            CHECK_VERSION_SKEW,
+            Severity::Yellow,
+            format!(
+                "writ-managed hooks and agent instructions were written by writ {g}, newer than this writ ({ours}); \
+                 upgrade writ to {g} or later, the way you installed it. `writ init -y` here would rewrite them for {ours}"
+            ),
+            "",
+            paths,
+        )
+        .for_human("it upgrades writ on this machine"),
+        Some(g) if order == Some(std::cmp::Ordering::Equal) => DoctorFinding::new(
+            CHECK_VERSION_SKEW,
+            Severity::Yellow,
+            format!(
+                "writ-managed hooks and agent instructions were changed since this writ ({ours}) wrote them"
+            ),
+            "writ init -y",
+            paths,
+        ),
+        Some(g) => DoctorFinding::new(
+            CHECK_VERSION_SKEW,
+            Severity::Yellow,
+            format!(
+                "writ-managed hooks and agent instructions were written by writ {g}, older than this writ ({ours})"
+            ),
+            "writ init -y",
+            paths,
+        ),
+        None => DoctorFinding::new(
+            CHECK_VERSION_SKEW,
+            Severity::Yellow,
+            format!(
+                "writ-managed hooks and agent instructions differ from what this writ ({ours}) writes; \
+                 they were written by an earlier writ that did not record its version"
+            ),
+            "writ init -y",
+            paths,
+        ),
+    }
+}
+
+#[cfg(test)]
+mod managed_text_skew_tests {
+    use super::*;
+
+    fn paths() -> Vec<String> {
+        vec![".claude/settings.json".to_string()]
+    }
+
+    /// Bri's 0.4.6 observation: settings written by a newer writ are never
+    /// called older, and the fix is to upgrade writ, not `writ init -y`.
+    #[test]
+    fn newer_settings_say_newer_and_suggest_upgrading_writ() {
+        let f = managed_text_skew(Some("99.0.0"), paths());
+        assert!(
+            f.message.contains("writ 99.0.0, newer than this writ"),
+            "{}",
+            f.message
+        );
+        assert!(!f.message.contains("older"), "{}", f.message);
+        assert!(f.message.contains("upgrade writ"), "{}", f.message);
+        assert!(f.fix_command.is_none(), "{:?}", f.fix_command);
+        assert!(!f.anyone_may_fix);
+    }
+
+    #[test]
+    fn older_settings_say_older_and_fix_with_init() {
+        let f = managed_text_skew(Some("0.0.1"), paths());
+        assert!(
+            f.message.contains("writ 0.0.1, older than this writ"),
+            "{}",
+            f.message
+        );
+        assert_eq!(f.fix_command.as_deref(), Some("writ init -y"));
+    }
+
+    #[test]
+    fn same_version_says_changed_and_unrecorded_says_earlier() {
+        let f = managed_text_skew(Some(env!("CARGO_PKG_VERSION")), paths());
+        assert!(f.message.contains("were changed since"), "{}", f.message);
+        let f = managed_text_skew(None, paths());
+        assert!(
+            f.message.contains("did not record its version"),
+            "{}",
+            f.message
+        );
+        assert_eq!(f.fix_command.as_deref(), Some("writ init -y"));
+    }
 }
 
 /// Who manages a `writ` binary, which decides the command that removes it.

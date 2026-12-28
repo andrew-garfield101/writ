@@ -357,7 +357,6 @@ fn two_worktrees(tag: &str) -> (Project, PathBuf, PathBuf, String, String) {
 // ── Checks 7, 8 and 9 of worktree_survival.sh ──────────────────────────
 
 #[test]
-#[ignore = "item 2: finish in main does not commit a worktree's sealed lines (sprint 12 item 2, Haris and Amis; today the fixture stops at spec done in a worktree, 267 remainder)"]
 fn finish_in_main_commits_a_sibling_worktrees_sealed_lines() {
     let (p, _, _, _, _) = two_worktrees("sib");
     let before = p.head();
@@ -373,7 +372,6 @@ fn finish_in_main_commits_a_sibling_worktrees_sealed_lines() {
 }
 
 #[test]
-#[ignore = "item 2: finish in main does not commit a removed worktree's sealed lines from the store (sprint 12 item 2, Haris and Amis; today the fixture stops at spec done in a worktree, 267 remainder)"]
 fn finish_in_main_commits_a_removed_worktrees_sealed_lines_from_the_store() {
     let (p, _, cc, _, _) = two_worktrees("removed");
     p.git(
@@ -396,7 +394,6 @@ fn finish_in_main_commits_a_removed_worktrees_sealed_lines_from_the_store() {
 }
 
 #[test]
-#[ignore = "item 2: no fold, so no commit to check (sprint 12 item 2, Haris and Amis; today the fixture stops at spec done in a worktree, 267 remainder)"]
 fn the_fold_commit_holds_no_claude_worktrees_path_and_survival_is_green() {
     let (p, _, _, _, _) = two_worktrees("clean-commit");
     let before = p.head();
@@ -422,7 +419,6 @@ fn the_fold_commit_holds_no_claude_worktrees_path_and_survival_is_green() {
 // ── The converge seal ──────────────────────────────────────────────────
 
 #[test]
-#[ignore = "item 2: finish writes no converge seal (sprint 12 item 2, Haris and Amis; today the fixture stops at spec done in a worktree, 267 remainder)"]
 fn one_signed_converge_seal_per_worktree_names_its_inputs() {
     let (p, _, _, sib_seal, cc_seal) = two_worktrees("converge-seal");
     let out = p.finish();
@@ -485,7 +481,6 @@ fn one_signed_converge_seal_per_worktree_names_its_inputs() {
 }
 
 #[test]
-#[ignore = "item 2: no converge seal exists yet to be listed (sprint 12 item 2, Haris and Amis; today the fixture stops at spec done in a worktree, 267 remainder)"]
 fn converge_seals_are_never_listed_as_sealed_with_no_spec() {
     let (p, _, _, _, _) = two_worktrees("no-spec");
     let first = p.finish();
@@ -538,7 +533,6 @@ fn converge_seals_are_never_listed_as_sealed_with_no_spec() {
 /// `wt-x` whole (no a.txt or d.txt change of it lands), lands main and
 /// `wt-y`, says why once on stderr, and exits 1.
 #[test]
-#[ignore = "item 2: finish has no worktree skip (sprint 12 item 2, Haris and Amis; today the fixture stops at spec done in a worktree, 267 remainder)"]
 fn a_conflicting_worktree_is_skipped_whole_with_one_line_and_the_rest_lands() {
     let p = Project::new("conflict");
     let x = p.sibling("wt-x", "wt-x");
@@ -618,7 +612,6 @@ fn a_conflicting_worktree_is_skipped_whole_with_one_line_and_the_rest_lands() {
 /// A worktree with an open spec claimed by a running process is live: it
 /// is skipped with one line, its done work does not land, the rest lands.
 #[test]
-#[ignore = "item 2: finish has no live worktree skip (sprint 12 item 2, Haris and Amis; today the fixture stops at spec done in a worktree, 267 remainder)"]
 fn a_live_worktree_is_skipped_with_one_line() {
     let p = Project::new("live");
     let x = p.sibling("wt-live", "wt-live");
@@ -677,7 +670,6 @@ fn a_live_worktree_is_skipped_with_one_line() {
 // ── A second finish, survival, 249 ─────────────────────────────────────
 
 #[test]
-#[ignore = "item 2: the first finish folds nothing, so the second has nothing to compare (sprint 12 item 2, Haris and Amis; today the fixture stops at spec done in a worktree, 267 remainder)"]
 fn a_second_finish_with_no_new_seal_is_a_no_op() {
     let (p, _, _, _, _) = two_worktrees("second");
     let first = p.finish();
@@ -713,7 +705,6 @@ fn a_second_finish_with_no_new_seal_is_a_no_op() {
 /// main spec's own sealed version (without the worktree's line) is never
 /// what lands, and survival is green.
 #[test]
-#[ignore = "item 2: finish does not fold the worktree, so b.txt lacks its line (sprint 12 item 2, Haris and Amis; today the fixture stops at spec done in a worktree, 267 remainder)"]
 fn a_done_main_spec_sharing_a_path_never_puts_back_the_pre_fold_version() {
     let p = Project::new("f249");
     let x = p.sibling("wt-249", "wt-249");
@@ -759,7 +750,6 @@ fn a_done_main_spec_sharing_a_path_never_puts_back_the_pre_fold_version() {
 /// `writ spec done` inside a worktree finds main's store, as `spec add`,
 /// `seal`, `status` and the rest already do at b3a8866.
 #[test]
-#[ignore = "finding 267 remainder: spec done inside a worktree says not a writ repository (sprint 12 item 1, Amis)"]
 fn spec_done_inside_a_worktree_finds_mains_store() {
     let p = Project::new("done-in-wt");
     let x = p.sibling("wt-done", "wt-done");

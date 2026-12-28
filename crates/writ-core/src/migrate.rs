@@ -57,6 +57,12 @@ pub struct RepoVersion {
     /// Timestamp of last open.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_opened_at: Option<DateTime<Utc>>,
+    /// The writ version that last wrote the generated hooks and managed
+    /// instruction blocks (`writ init`). `writ doctor` uses it to say
+    /// which side is newer when they differ from this writ's. Absent in
+    /// stores from before 0.4.8.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generated_by: Option<String>,
 }
 
 impl RepoVersion {
@@ -69,6 +75,7 @@ impl RepoVersion {
             last_opened_by: env!("CARGO_PKG_VERSION").to_string(),
             created_at: Some(now),
             last_opened_at: Some(now),
+            generated_by: None,
         }
     }
 
@@ -768,6 +775,7 @@ mod tests {
             last_opened_by: "0.0.1".into(),
             created_at: None,
             last_opened_at: None,
+            generated_by: None,
         };
         v.save(&writ_dir).unwrap();
 
@@ -1027,6 +1035,7 @@ mod tests {
             last_opened_by: "0.0.1-ancient".into(),
             created_at: None,
             last_opened_at: None,
+            generated_by: None,
         };
         original.save(&writ_dir).unwrap();
         let original_content = fs::read_to_string(RepoVersion::path(&writ_dir)).unwrap();

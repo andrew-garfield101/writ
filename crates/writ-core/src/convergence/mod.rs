@@ -38,6 +38,7 @@ pub mod survival;
 pub mod test_utils;
 pub mod traceability;
 pub mod types;
+pub mod worktree;
 
 use diff3::rebuild_with_resolutions;
 pub use diff3::three_way_merge;

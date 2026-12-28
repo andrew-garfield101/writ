@@ -88,3 +88,34 @@ fn f261_a_seal_gc_removed_is_reported_not_a_failure() {
         "262: log_all lists the same seals"
     );
 }
+
+/// Sprint 12 item 2 (design section 3 rule 5): a seal made in another
+/// workspace (a git worktree's, in 0.4.8) is on that workspace's chain, not
+/// this checkout's; survival collects it whichever checkout runs.
+#[test]
+fn worktree_rule5_store_seals_collects_every_workspaces_chain() {
+    let (dir, repo, ids) = store();
+    repo.create_workspace("wsx", None, None).unwrap();
+    repo.add_spec(&Spec::new("sw".into(), "sw".into(), String::new()))
+        .unwrap();
+    let ws = Repository::open_workspace(dir.path(), "wsx").unwrap();
+    fs::write(dir.path().join("sw.txt"), "in the other workspace\n").unwrap();
+    let other = seal(&ws, "wkr", "sw", "sw.txt");
+    assert!(
+        !id_set(&repo.log_all().unwrap()).contains(&other),
+        "fixture: main's log_all does not walk the other workspace"
+    );
+    let (seals, missing) = store_seals(&repo).unwrap();
+    assert!(missing.is_empty(), "{missing:?}");
+    let got = id_set(&seals);
+    assert!(got.contains(&other), "rule 5: the other workspace's seal");
+    assert!(ids.iter().all(|id| got.contains(id)), "and every seal here");
+    assert_eq!(seals.len(), got.len(), "no seal twice");
+    // From the other workspace, the same set.
+    let (from_ws, _) = store_seals(&ws).unwrap();
+    assert_eq!(
+        id_set(&from_ws),
+        got,
+        "the same history from either checkout"
+    );
+}

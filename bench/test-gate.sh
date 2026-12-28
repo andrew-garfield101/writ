@@ -196,17 +196,6 @@ EXPECTED_IGNORED = {
     "f136_info_note_on_a_committed_spec_survives_the_bound_in_both_tiers",  # 136 info variant (Haris)
     "repo::tests::f222_concurrent_seals_and_updates_lose_no_sealed_by",  # 222: fix built and held out of 0.4.6 (7% over the 50x5 line); remove when 222 proper lands
     # Sprint 8 (0.4.5), assertions before the code (Bri, harness-0-4-5); remove each as it lands.
-    # Sprint 12 item 2 (finish folds a worktree onto main), assertions before the code (Bri, assert-worktree-fold); Haris removes each as it passes; the last is 296 (Amis).
-    "finish_in_main_commits_a_sibling_worktrees_sealed_lines",
-    "finish_in_main_commits_a_removed_worktrees_sealed_lines_from_the_store",
-    "the_fold_commit_holds_no_claude_worktrees_path_and_survival_is_green",
-    "one_signed_converge_seal_per_worktree_names_its_inputs",
-    "converge_seals_are_never_listed_as_sealed_with_no_spec",
-    "a_conflicting_worktree_is_skipped_whole_with_one_line_and_the_rest_lands",
-    "a_live_worktree_is_skipped_with_one_line",
-    "a_second_finish_with_no_new_seal_is_a_no_op",
-    "a_done_main_spec_sharing_a_path_never_puts_back_the_pre_fold_version",
-    "spec_done_inside_a_worktree_finds_mains_store",
 }
 # Gate checks waiting on an implementation: reported, not failed, and a
 # problem once they pass (remove the entry then), like EXPECTED_IGNORED.

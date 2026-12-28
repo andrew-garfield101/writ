@@ -2005,6 +2005,10 @@ impl Repository {
                     spec.lifecycle_state,
                     crate::spec::LifecycleState::Cancelled | crate::spec::LifecycleState::Archived
                 )
+                // Finding 298: a spec whose work lives in another checkout
+                // (its newest seal was made in another workspace, a git
+                // worktree) has no lines to keep in this checkout's file.
+                || self.spec_workspace(&spec).is_some_and(|w| w != self.active_workspace)
             {
                 continue;
             }
@@ -3558,6 +3562,11 @@ impl Repository {
         }
         // Snapshot current file index as genesis tree for spec-scoped sealing baseline
         let mut spec_with_genesis = spec.clone();
+        // Sprint 12 item 2: a spec made in a git worktree belongs to it, so
+        // finish knows that worktree is live while the spec is open.
+        if spec_with_genesis.workspace.is_none() && self.worktree.is_some() {
+            spec_with_genesis.workspace = Some(self.active_workspace.clone());
+        }
         if spec_with_genesis.genesis_tree.is_none() {
             if let Ok(index) = self.load_index() {
                 if let Ok(tree_json) = serde_json::to_string(&index.entries) {
@@ -4225,6 +4234,10 @@ impl Repository {
             });
         }
         spec.set_claim(agent_id);
+        // Sprint 12 item 2: claimed in a git worktree, it belongs there.
+        if spec.workspace.is_none() && self.worktree.is_some() {
+            spec.workspace = Some(self.active_workspace.clone());
+        }
         spec.updated_at = chrono::Utc::now();
         self.save_spec(&spec)?;
         Ok(())
@@ -6730,7 +6743,9 @@ impl Repository {
         let n = ids.len();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let r = Repository::open(&root).and_then(|r| {
+            // Finding 296: discover, so a spec done inside a git worktree
+            // opens main's store and the worktree's workspace.
+            let r = Repository::discover(&root).and_then(|r| {
                 convergence::survival::audit(&r, &ids, convergence::survival::Against::WorkingTree)
             });
             let _ = tx.send(r);
@@ -10115,6 +10130,25 @@ impl Repository {
     /// A spec passes if it satisfies ALL of: uncommitted, post-epoch,
     /// and has a genesis tree that matches the bridge tree. If no bridge
     /// exists (fresh repo), all specs pass the genesis check.
+    /// Finding 298: the workspace `spec`'s newest seal was made in.
+    fn spec_workspace(&self, spec: &Spec) -> Option<String> {
+        spec.sealed_by
+            .last()
+            .and_then(|id| self.load_seal(id).ok())
+            .map(|s| s.workspace)
+    }
+
+    /// Sprint 12 item 2: whether `spec`'s newest seal was made in a git
+    /// worktree's workspace.
+    pub fn spec_sealed_in_git_worktree(&self, spec: &Spec) -> bool {
+        spec.sealed_by
+            .last()
+            .and_then(|id| self.load_seal(id).ok())
+            .filter(|s| s.workspace != "main")
+            .and_then(|s| crate::workspace::WorkspaceConfig::load(&self.writ_dir, &s.workspace))
+            .is_some_and(|c| c.is_git_worktree())
+    }
+
     fn spec_eligible_for_convergence(
         &self,
         spec: &Spec,
@@ -10131,6 +10165,12 @@ impl Repository {
         }
         // Must not be already committed
         if !matches!(spec.commit_state, crate::spec::CommitState::Uncommitted) {
+            return false;
+        }
+        // Sprint 12 item 2: a spec sealed in a git worktree is folded by
+        // `convergence::worktree` from its fork point, never by this
+        // seal-tree merge from a shared genesis base.
+        if self.spec_sealed_in_git_worktree(spec) {
             return false;
         }
         // Must be post-epoch (timestamp check)

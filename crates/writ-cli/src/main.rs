@@ -2754,6 +2754,9 @@ fn cmd_init(
                 hook_warnings.push(format!(".mcp.json: {}", e));
             }
         }
+        if let Err(e) = writ_core::hooks::record_generated_by(cwd) {
+            hook_warnings.push(format!("version.toml: {e}"));
+        }
         for warning in &hook_warnings {
             eprintln!("{} {}", "warning:".yellow().bold(), warning);
         }
@@ -2864,11 +2867,13 @@ fn cmd_init(
                             "⚠".yellow(),
                             file_count
                         );
+                        // Finding 293: never suggest reverting the working
+                        // tree here: it would undo the hooks this run just
+                        // rewrote and any sealed, uncommitted work.
                         println!(
-                            "  {} These may be stale changes from a previous session",
+                            "  {} `writ status` shows which of them are sealed work; reverting them with git would also undo the files init just wrote",
                             "→".yellow()
                         );
-                        println!("  {} To reset: git checkout -- .", "→".yellow());
                     }
                 }
             }
@@ -5525,12 +5530,21 @@ fn cmd_finish(
         receipt,
     } = opts;
 
-    let repo = Repository::open_from_dir(cwd)?;
+    let mut repo = Repository::open_from_dir(cwd)?;
     finish_doctor_gate(&repo, force, dry_run)?;
 
-    // WV.6: Auto-converge outstanding workspaces before finishing.
+    // WV.6: Auto-converge outstanding workspaces before finishing. A git
+    // worktree's workspace is never one of them (sprint 12 item 2: it is
+    // folded from its fork point below, and writ never removes a worktree).
+    let git_worktrees: std::collections::HashSet<String> =
+        writ_core::convergence::worktree::git_worktree_workspaces(&repo)
+            .into_iter()
+            .collect();
     let workspaces = repo.list_workspaces()?;
-    let non_main_ws: Vec<_> = workspaces.iter().filter(|ws| !ws.is_main).collect();
+    let non_main_ws: Vec<_> = workspaces
+        .iter()
+        .filter(|ws| !ws.is_main && !git_worktrees.contains(&ws.name))
+        .collect();
     if !non_main_ws.is_empty() {
         let ws_names: Vec<String> = non_main_ws.iter().map(|ws| ws.name.clone()).collect();
         println!(
@@ -5594,6 +5608,9 @@ fn cmd_finish(
             );
         }
     }
+
+    // Sprint 12 item 2: fold each git worktree's done work into main.
+    let folds = finish::fold_worktrees(&mut repo, dry_run)?;
 
     // V3: Finalize seal-tree convergence (backstop).
     // Runs convergence for any completed specs with overlapping files that
@@ -5667,7 +5684,22 @@ fn cmd_finish(
 
     // Gather completed specs for display
     let specs = repo.list_specs()?;
-    let committable: Vec<_> = specs.iter().filter(|s| s.is_committable()).collect();
+    let committable: Vec<_> = specs
+        .iter()
+        .filter(|s| s.is_committable() && !folds.held_specs.contains(&s.id))
+        .collect();
+    if committable.is_empty() && !folds.skipped.is_empty() {
+        println!(
+            "Nothing committed: every completed spec is in a worktree that was not converged."
+        );
+        let line = folds.skipped_line(0).unwrap_or_default();
+        return Err(if dry_run {
+            format!("dry run: {line}")
+        } else {
+            line
+        }
+        .into());
+    }
     let in_progress: Vec<_> = specs
         .iter()
         .filter(|s| {
@@ -5758,6 +5790,7 @@ fn cmd_finish(
     }
 
     // Generate commit message from committable specs (not all specs).
+    let fold_body = folds.body_lines();
     let commit_message = {
         let seal_counts: Vec<usize> = committable
             .iter()
@@ -5776,6 +5809,13 @@ fn cmd_finish(
                 committable.len(),
             )
         }
+    };
+    // Sprint 12 item 2: the commit body names each converged and each
+    // skipped worktree.
+    let commit_message = if fold_body.is_empty() {
+        commit_message
+    } else {
+        format!("{commit_message}\n\n{}", fold_body.join("\n"))
     };
 
     println!();
@@ -5804,6 +5844,10 @@ fn cmd_finish(
         println!("Files that would be staged ({}):", files.len());
         for f in files {
             println!("  {f}");
+        }
+        // Ruling (CC): a dry run that would skip a worktree exits 1 too.
+        if let Some(line) = folds.skipped_line(committable.len()) {
+            return Err(format!("dry run: {line}").into());
         }
         return Ok(());
     }
@@ -5863,6 +5907,14 @@ fn cmd_finish(
     }
     if let Some(line) = generated_untracked_line(repo.root()) {
         println!("  {} {line}", "·".dimmed());
+    }
+    if landed > 0 {
+        for (id, _, _, _) in &folds.converged {
+            println!(
+                "  {} {id} converged; the branch and worktree can be removed",
+                "·".dimmed()
+            );
+        }
     }
 
     // WV.6: Workspace cleanup after successful commit.
@@ -5992,6 +6044,10 @@ fn cmd_finish(
     println!();
     println!("  {} Run `git push` when ready.", "→".dimmed());
 
+    // Ruling (CC): a skipped worktree is never a silent half success.
+    if let Some(line) = folds.skipped_line(landed) {
+        return Err(line.into());
+    }
     Ok(())
 }
 

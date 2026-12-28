@@ -1061,6 +1061,19 @@ pub fn refresh_agents_md_block(root: &Path) -> WritResult<Option<String>> {
 }
 
 /// Install hooks for all detected frameworks.
+/// Record in `.writ/version.toml` that this writ wrote the generated hooks
+/// and instruction blocks, so `writ doctor` can say which side is newer when
+/// they later differ. Nothing without a store.
+pub fn record_generated_by(root: &Path) -> WritResult<()> {
+    let writ_dir = crate::locate::store_dir(root);
+    if !writ_dir.is_dir() {
+        return Ok(());
+    }
+    let mut v = crate::migrate::RepoVersion::load(&writ_dir)?.unwrap_or_default();
+    v.generated_by = Some(env!("CARGO_PKG_VERSION").to_string());
+    v.save(&writ_dir)
+}
+
 pub fn install_hooks(root: &Path) -> WritResult<Vec<HookResult>> {
     let detections = detect_frameworks(root);
     let mut results = Vec::new();
@@ -1084,6 +1097,7 @@ pub fn install_hooks(root: &Path) -> WritResult<Vec<HookResult>> {
 
     // Ensure .gitignore has .writ/ entry.
     append_gitignore(root)?;
+    record_generated_by(root)?;
 
     Ok(results)
 }

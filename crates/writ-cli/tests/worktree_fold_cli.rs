@@ -148,6 +148,20 @@ impl Project {
         c
     }
 
+    /// `writ` with no git identity anywhere: the four GIT_AUTHOR_* and
+    /// GIT_COMMITTER_* variables removed (finding 304: finish reads them
+    /// first, as git does). The fixture HOME has no global git config.
+    fn writ_no_identity(&self, cwd: &Path, args: &[&str]) -> Output {
+        self.cmd(self.bin.join("writ").to_str().unwrap(), cwd, None)
+            .env_remove("GIT_AUTHOR_NAME")
+            .env_remove("GIT_AUTHOR_EMAIL")
+            .env_remove("GIT_COMMITTER_NAME")
+            .env_remove("GIT_COMMITTER_EMAIL")
+            .args(args)
+            .output()
+            .unwrap()
+    }
+
     fn writ(&self, cwd: &Path, agent: Option<&str>, args: &[&str]) -> Output {
         self.cmd(self.bin.join("writ").to_str().unwrap(), cwd, agent)
             .args(args)
@@ -708,7 +722,7 @@ fn a_finish_retried_after_a_failed_commit_still_reports_the_fold() {
     p.git(&p.main, &["config", "--unset", "user.name"]);
     p.git(&p.main, &["config", "--unset", "user.email"]);
     let before = p.head();
-    let first = p.finish();
+    let first = p.writ_no_identity(&p.main, &["finish", "-y"]);
     assert!(
         !first.status.success() && p.head() == before,
         "fixture: the first commit fails with no git identity:\n{}",

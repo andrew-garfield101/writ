@@ -111,8 +111,9 @@ def writ_dirs():
 
 # --- project: main checkout, init -y, init files committed -----------------------
 M = D / "main"; M.mkdir()
-# A git identity in the repo's own config: writ finish reads git config, not the
-# GIT_AUTHOR_* variables (without it finish exits 1 "git user not configured").
+# A git identity in the repo's own config, as a stranger's repo has. Before
+# finding 304 writ finish read only git config, not the GIT_AUTHOR_* variables
+# this script also sets; since 304 either is enough, as with git.
 for a in (["git", "init", "-q", "-b", "main"], ["git", "config", "user.name", "t"],
           ["git", "config", "user.email", "t@localhost"]):
     sh(M, *a)

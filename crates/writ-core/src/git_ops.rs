@@ -113,12 +113,34 @@ mod git2_impl {
             0o100644
         }
 
-        fn default_signature(repo: &Repository) -> WritResult<Signature<'static>> {
-            repo.signature().map_err(|e| {
-                WritError::Other(format!(
-                    "git user not configured (set user.name and user.email): {e}"
-                ))
-            })
+        /// Finding 304: the author or committer as `git commit` takes it:
+        /// `GIT_<ROLE>_NAME` and `GIT_<ROLE>_EMAIL` from the environment,
+        /// each falling back to `user.name` / `user.email` from git config
+        /// (and the email to `EMAIL`), the time now.
+        fn signature_for(repo: &Repository, role: &str) -> WritResult<Signature<'static>> {
+            let config = repo.config().ok();
+            let from_config = |key: &str| {
+                config
+                    .as_ref()
+                    .and_then(|c| c.get_string(key).ok())
+                    .filter(|v| !v.trim().is_empty())
+            };
+            let env = |key: String| std::env::var(key).ok().filter(|v| !v.trim().is_empty());
+            let name = env(format!("GIT_{role}_NAME")).or_else(|| from_config("user.name"));
+            let email = env(format!("GIT_{role}_EMAIL"))
+                .or_else(|| from_config("user.email"))
+                .or_else(|| env("EMAIL".to_string()));
+            match (name, email) {
+                (Some(n), Some(e)) => Signature::now(&n, &e).map_err(|err| {
+                    WritError::Other(format!("git {} identity is not usable: {err}", role.to_lowercase()))
+                }),
+                _ => Err(WritError::Other(
+                    "git user not configured: set it with `git config user.name \"Your Name\"` and \
+                     `git config user.email you@example.com`, or set GIT_AUTHOR_NAME, \
+                     GIT_AUTHOR_EMAIL, GIT_COMMITTER_NAME and GIT_COMMITTER_EMAIL in the environment"
+                        .to_string(),
+                )),
+            }
         }
     }
 
@@ -212,7 +234,8 @@ mod git2_impl {
 
         fn commit(&self, message: &str) -> WritResult<String> {
             let repo = self.repo()?;
-            let sig = Self::default_signature(&repo)?;
+            let author = Self::signature_for(&repo, "AUTHOR")?;
+            let committer = Self::signature_for(&repo, "COMMITTER")?;
             let mut index = repo
                 .index()
                 .map_err(|e| WritError::Other(format!("failed to read git index: {e}")))?;
@@ -236,7 +259,7 @@ mod git2_impl {
             let parents: Vec<&git2::Commit> = parent.as_ref().map(|p| vec![p]).unwrap_or_default();
 
             let oid = repo
-                .commit(Some("HEAD"), &sig, &sig, message, &tree, &parents)
+                .commit(Some("HEAD"), &author, &committer, message, &tree, &parents)
                 .map_err(|e| WritError::Other(format!("failed to create commit: {e}")))?;
 
             Ok(oid.to_string())

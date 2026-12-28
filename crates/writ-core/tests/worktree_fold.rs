@@ -647,3 +647,127 @@ fn f299_a_converge_seal_stays_pending_until_a_commit_carries_it() {
     clear_pending_converged(&main, &ws);
     assert!(pending_converged(&main, &ws).is_empty());
 }
+
+/// Slice 2 (1), D1 to D5: a worktree the last finish skipped is a doctor
+/// finding and the next action, naming the worktree, its paths and what
+/// clears it; it goes when a finish folds it, when the worktree is
+/// removed, or when its spec is no longer done and uncommitted.
+#[test]
+fn d1_to_d5_a_skipped_worktree_is_a_finding_until_it_is_folded_or_gone() {
+    use writ_core::convergence::worktree::record_skip;
+    use writ_core::doctor::{run, CHECK_WORKTREE_UNCONVERGED};
+    let f = fixture();
+    worktree_seals_and_is_done(&f, &lines(10).replace("line 3\n", "worktree\n"));
+    fs::write(
+        f.main.join("f.txt"),
+        lines(10).replace("line 3\n", "main\n"),
+    )
+    .unwrap();
+    git(&f.main, &["commit", "-q", "-am", "main same line"]);
+    let main = Repository::open(&f.main).unwrap();
+    let ws = workspace(&f);
+    let hits = |repo: &Repository| {
+        run(repo)
+            .unwrap()
+            .findings
+            .into_iter()
+            .filter(|x| x.check == CHECK_WORKTREE_UNCONVERGED)
+            .collect::<Vec<_>>()
+    };
+    // D5: no record, no finding.
+    assert!(hits(&main).is_empty());
+    let plan = plan_worktree_fold(&main, &ws).unwrap().unwrap();
+    let FoldOutcome::Skipped(skip) = &plan.outcome else {
+        panic!("{:?}", plan.outcome);
+    };
+    record_skip(&main, &ws, Some(skip));
+    // D1: one finding naming the worktree, its directory, the path and the
+    // line that clears it; D2: it is the next action.
+    let found = hits(&main);
+    assert_eq!(found.len(), 1, "{found:?}");
+    let msg = &found[0].message;
+    assert!(
+        msg.starts_with("worktree wt (../wt) not converged: changed in main")
+            && msg
+                .contains("take main's f.txt line 3 into your copy and seal it, then finish again")
+            && msg.contains("(finish skipped it at "),
+        "{msg}"
+    );
+    assert_eq!(found[0].paths, vec!["f.txt".to_string()]);
+    assert!(found[0].fix_command.is_none());
+    assert_eq!(&run(&main).unwrap().next_action, msg, "D2: the next action");
+    // D3: a finish that folds it clears the record.
+    record_skip(&main, &ws, None);
+    assert!(hits(&main).is_empty(), "D3");
+    // D4: a removed worktree clears it.
+    record_skip(&main, &ws, Some(skip));
+    assert_eq!(hits(&main).len(), 1);
+    git(
+        &f.main,
+        &["worktree", "remove", "--force", f.wt.to_str().unwrap()],
+    );
+    assert!(hits(&main).is_empty(), "D4");
+}
+
+/// Slice 2 (1), rulings on the fold review: a worktree skipped as live is
+/// an info line, not a finding (it clears when its holder stops), and the
+/// specs waiting in a skipped worktree are not counted as waiting for
+/// `writ finish`.
+#[test]
+fn d6_a_live_skip_is_info_and_held_specs_do_not_wait_for_finish() {
+    use writ_core::convergence::worktree::{record_skip, Skip};
+    use writ_core::doctor::{run, CHECK_WORKTREE_UNCONVERGED};
+    let f = fixture();
+    worktree_seals_and_is_done(&f, &lines(10).replace("line 8\n", "worktree\n"));
+    let main = Repository::open(&f.main).unwrap();
+    main.add_spec(&Spec::new("sm".into(), "sm".into(), String::new()))
+        .unwrap();
+    fs::write(f.main.join("g.txt"), "main work\n").unwrap();
+    main.seal_paths(
+        agent("m"),
+        "main work".into(),
+        Some("sm".into()),
+        TaskStatus::InProgress,
+        Verification::default(),
+        &["g.txt".to_string()],
+        false,
+    )
+    .unwrap();
+    main.mark_spec_done("sm", Some("done".into())).unwrap();
+    let ws = workspace(&f);
+    let live = Skip {
+        worktree: "wt".into(),
+        reason: SkipReason::LiveClaim {
+            spec: "open".into(),
+            holder: "agent-x".into(),
+        },
+        paths: Vec::new(),
+        losses: Vec::new(),
+        left_seal: None,
+        right_seal: None,
+        dir: Some("../wt".into()),
+    };
+    record_skip(&main, &ws, Some(&live));
+    let report = run(&main).unwrap();
+    assert!(
+        !report
+            .findings
+            .iter()
+            .any(|x| x.check == CHECK_WORKTREE_UNCONVERGED),
+        "a live skip is not a finding: {:?}",
+        report.findings
+    );
+    assert!(
+        report
+            .info
+            .iter()
+            .any(|l| l.starts_with("worktree wt (../wt) is live: spec 'open'")),
+        "{:?}",
+        report.info
+    );
+    assert_eq!(
+        report.next_action,
+        "a human runs `writ finish`: 1 completed spec(s) wait to be committed (sm)",
+        "the worktree's spec sw is not counted as waiting"
+    );
+}

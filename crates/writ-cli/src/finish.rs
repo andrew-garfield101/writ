@@ -791,11 +791,14 @@ impl WorktreeFolds {
 /// (finding 299). With `dry_run` nothing is written.
 pub fn fold_worktrees(repo: &mut Repository, dry_run: bool) -> CliResult<WorktreeFolds> {
     use writ_core::convergence::worktree::{
-        apply_worktree_fold, git_worktree_workspaces, pending_converged, plan_worktree_fold,
-        record_skip, FoldOutcome,
+        apply_worktree_fold, fold_order, pending_converged, plan_worktree_fold_over, record_skip,
+        FoldOutcome, Overlay,
     };
     let mut out = WorktreeFolds::default();
-    for ws in git_worktree_workspaces(repo) {
+    // Finding 303: a dry run plans each worktree against main as the ones
+    // before it would leave it, so it names the same skips as the finish.
+    let mut overlay = Overlay::new();
+    for ws in fold_order(repo)? {
         // Finding 299: converge seals an earlier finish wrote before its
         // commit failed are this finish's to commit.
         for p in pending_converged(repo, &ws) {
@@ -810,7 +813,7 @@ pub fn fold_worktrees(repo: &mut Repository, dry_run: bool) -> CliResult<Worktre
                 gone: p.gone,
             });
         }
-        let Some(plan) = plan_worktree_fold(repo, &ws)? else {
+        let Some(plan) = plan_worktree_fold_over(repo, &ws, &overlay)? else {
             continue;
         };
         match &plan.outcome {
@@ -826,6 +829,7 @@ pub fn fold_worktrees(repo: &mut Repository, dry_run: bool) -> CliResult<Worktre
                 out.lines
                     .push(converged_line(&id_dir, &names, plan.path_gone, dry_run));
                 let seal = if dry_run {
+                    overlay.extend(files.iter().map(|(p, c)| (p.clone(), c.clone())));
                     String::new()
                 } else {
                     let s = apply_worktree_fold(repo, &plan)?

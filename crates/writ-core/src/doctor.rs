@@ -76,6 +76,8 @@ pub const CLEAN_HEADLINE: &str = "fast checks clean";
 /// ignores (yellow). Runs on `writ doctor --survival`, before finish and on
 /// watch; the fast tier reads only its cached result.
 pub const CHECK_SURVIVAL: &str = crate::convergence::survival::CHECK_SURVIVAL;
+/// Sprint 12 item 2 slice 2: a git worktree the last finish skipped.
+pub const CHECK_WORKTREE_UNCONVERGED: &str = "worktree_unconverged";
 
 /// Said only when the fast tier is clean and the survival tier is green on
 /// the current state (Aubs's honesty condition).
@@ -626,6 +628,10 @@ pub fn run(repo: &Repository) -> WritResult<DoctorReport> {
     findings.extend(killed);
     done(CHECK_HOOK_KILLED, &mut checks_run, &mut lap);
 
+    let (unconverged, live_worktrees, held_specs) = check_worktree_unconverged(repo, &specs);
+    findings.extend(unconverged);
+    done(CHECK_WORKTREE_UNCONVERGED, &mut checks_run, &mut lap);
+
     mark_live_claims(repo.writ_dir(), &mut findings, &specs, &ctx, &actor);
     // Finding 169: ambiguous Bash writes are for their candidates only.
     crate::auto_seal::address_ambiguous(repo.writ_dir(), &mut findings);
@@ -637,9 +643,17 @@ pub fn run(repo: &Repository) -> WritResult<DoctorReport> {
         .info
         .extend(watch_line(repo.writ_dir(), &specs, &refusals));
     report.info.extend(tracked_hidden_line(repo.root()));
+    report.info.extend(live_worktrees);
     report.hooks = crate::hooks::hooks_run_other_writ(repo.root());
     apply_survival_state(repo, &mut report);
-    report.next_action = next_action(&report.findings, &specs);
+    // Sprint 12 item 2 slice 2: specs in a worktree the last finish skipped
+    // do not wait for `writ finish`; finishing again would skip them again.
+    let waiting: Vec<crate::spec::Spec> = specs
+        .iter()
+        .filter(|s| !held_specs.contains(&s.id))
+        .cloned()
+        .collect();
+    report.next_action = next_action(&report.findings, &waiting);
     Ok(report)
 }
 
@@ -671,6 +685,15 @@ pub fn next_action(findings: &[DoctorFinding], specs: &[crate::spec::Spec]) -> S
     if let Some(f) = findings.iter().find(|f| f.check == CHECK_SEAL_REFUSED) {
         return fix_or_decide(f);
     }
+    // Sprint 12 item 2: a worktree the last finish skipped comes before
+    // finishing again, which would skip it again; its line says what clears
+    // it.
+    if let Some(f) = findings
+        .iter()
+        .find(|f| f.check == CHECK_WORKTREE_UNCONVERGED)
+    {
+        return f.message.clone();
+    }
     let mut waiting: Vec<&str> = specs
         .iter()
         .filter(|s| s.is_committable())
@@ -688,6 +711,91 @@ pub fn next_action(findings: &[DoctorFinding], specs: &[crate::spec::Spec]) -> S
         Some(f) => fix_or_decide(f),
         None => "nothing to do".to_string(),
     }
+}
+
+/// Sprint 12 item 2 slice 2: one yellow finding per git worktree the last
+/// finish skipped, from the record finish wrote under main's store
+/// (`.writ/workspaces/<ws>/skipped.json`; no git, no audit). The finding
+/// carries the skip line, which says what clears it, as prose. It goes when
+/// the next finish folds the worktree (finish removes the record), when the
+/// worktree's path is gone, or when none of its specs is done and
+/// uncommitted any more. A worktree skipped because it was live is an info
+/// line, not a finding: it clears by itself when its holder stops.
+fn check_worktree_unconverged(
+    repo: &Repository,
+    specs: &[crate::spec::Spec],
+) -> (
+    Vec<DoctorFinding>,
+    Vec<String>,
+    std::collections::HashSet<String>,
+) {
+    #[derive(serde::Deserialize)]
+    struct Rec {
+        #[serde(default)]
+        skipped_at: String,
+        #[serde(default)]
+        reason: String,
+        line: String,
+        #[serde(default)]
+        paths: Vec<String>,
+    }
+    let mut out = Vec::new();
+    let mut info = Vec::new();
+    let mut held = std::collections::HashSet::new();
+    for ws in crate::convergence::worktree::git_worktree_workspaces(repo) {
+        let rec_path = repo
+            .writ_dir()
+            .join("workspaces")
+            .join(&ws)
+            .join(crate::convergence::worktree::SKIP_RECORD);
+        let Some(rec) = std::fs::read(&rec_path)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Rec>(&b).ok())
+        else {
+            continue;
+        };
+        let Some(cfg) = crate::workspace::WorkspaceConfig::load(repo.writ_dir(), &ws) else {
+            continue;
+        };
+        if !std::path::Path::new(&cfg.path).exists() {
+            continue;
+        }
+        let waiting: Vec<&str> = specs
+            .iter()
+            .filter(|s| {
+                s.is_committable()
+                    && (s.workspace.as_deref() == Some(ws.as_str())
+                        || s.sealed_by
+                            .last()
+                            .and_then(|id| repo.load_seal(id).ok())
+                            .is_some_and(|x| x.workspace == ws))
+            })
+            .map(|s| s.id.as_str())
+            .collect();
+        if waiting.is_empty() {
+            continue;
+        }
+        held.extend(waiting.iter().map(|s| s.to_string()));
+        let when = chrono::DateTime::parse_from_rfc3339(&rec.skipped_at)
+            .map(|t| {
+                t.with_timezone(&chrono::Utc)
+                    .format("%Y-%m-%d %H:%M UTC")
+                    .to_string()
+            })
+            .unwrap_or(rec.skipped_at);
+        if rec.reason == "live claim" {
+            info.push(format!("{} (finish skipped it at {when})", rec.line));
+            continue;
+        }
+        out.push(DoctorFinding::new(
+            CHECK_WORKTREE_UNCONVERGED,
+            Severity::Yellow,
+            format!("{} (finish skipped it at {when})", rec.line),
+            String::new(),
+            rec.paths,
+        ));
+    }
+    (out, info, held)
 }
 
 /// Event type written when `writ finish` refuses (finding 76).

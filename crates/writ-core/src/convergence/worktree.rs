@@ -590,6 +590,23 @@ pub fn plan_worktree_fold(
     repo: &crate::Repository,
     workspace: &str,
 ) -> crate::error::WritResult<Option<WorktreeFoldPlan>> {
+    plan_worktree_fold_over(repo, workspace, &BTreeMap::new())
+}
+
+/// The content main holds for some paths that the store does not show yet:
+/// what earlier folds of a dry run would have written (finding 303). A
+/// path's entry is its content, `None` when the fold deletes it.
+pub type Overlay = BTreeMap<String, Option<String>>;
+
+/// [`plan_worktree_fold`] with `overlay` taken as main's content where it
+/// has an entry, so a dry run plans each worktree against main as the
+/// worktrees folded before it would leave it (finding 303).
+#[cfg(feature = "bridge")]
+pub fn plan_worktree_fold_over(
+    repo: &crate::Repository,
+    workspace: &str,
+    overlay: &Overlay,
+) -> crate::error::WritResult<Option<WorktreeFoldPlan>> {
     let Some(cfg) = crate::workspace::WorkspaceConfig::load(repo.writ_dir(), workspace) else {
         return Ok(None);
     };
@@ -761,6 +778,7 @@ pub fn plan_worktree_fold(
         // main's sealed state (its index, which a converge seal updates, so
         // folding again changes nothing: A10), else git HEAD.
         let left = match (staged.get(path), main_index.get_hash(path)) {
+            _ if overlay.contains_key(path) => overlay[path].clone(),
             (Some(c), _) => c.as_ref().map(|b| String::from_utf8_lossy(b).into_owned()),
             (None, Some(h)) => text(repo, Some(h))?,
             (None, None) => content_at_commit(repo.root(), &main_head, path).map_err(|()| {
@@ -878,6 +896,43 @@ pub fn apply_worktree_fold(
         },
     )?;
     Ok(Some(sealed))
+}
+
+/// Sprint 12 item 2 slice 2 (3): the order finish folds worktrees in, by
+/// [`super::compute_merge_order`]: the worktree whose sealed paths overlap
+/// least with what is already folded first, then the one with more seals,
+/// then the workspace name. For edits at different lines the result does
+/// not depend on the order (three way merges of disjoint hunks commute);
+/// when two worktrees change the same lines, the order decides which one
+/// is skipped, and this makes that choice the same whatever the worktrees
+/// are named or when they were made, unless they tie on overlap and seals.
+pub fn fold_order(repo: &crate::Repository) -> crate::error::WritResult<Vec<String>> {
+    let wss = git_worktree_workspaces(repo);
+    let specs = repo.list_specs()?;
+    let mut candidates = Vec::new();
+    for ws in &wss {
+        let mut files = std::collections::HashSet::new();
+        let mut seals = 0usize;
+        for s in specs.iter().filter(|s| s.is_committable()) {
+            for seal in repo
+                .spec_seals(&s.id)?
+                .into_iter()
+                .filter(|x| &x.workspace == ws)
+            {
+                seals += 1;
+                files.extend(seal.changes.into_iter().map(|c| c.path));
+            }
+        }
+        candidates.push(super::MergeCandidate {
+            spec_id: ws.clone(),
+            modified_files: files,
+            seal_count: seals,
+        });
+    }
+    Ok(super::compute_merge_order(
+        &candidates,
+        &std::collections::HashSet::new(),
+    ))
 }
 
 /// `.writ/workspaces/<ws>/skipped.json`: the last finish that skipped this
@@ -1333,5 +1388,61 @@ mod tests {
             fold_base_commit(root, &main_head, "0123456789abcdef0123456789abcdef01234567"),
             None
         );
+    }
+
+    /// O1 (slice 2 (3)): two worktrees that edit different lines of one file
+    /// fold to the same bytes in either order. 200 seeded cases: random
+    /// files of 20 to 60 lines, each worktree replacing or inserting lines in
+    /// its own band, main editing a third band.
+    #[test]
+    fn o1_disjoint_edits_fold_to_the_same_bytes_in_either_order() {
+        let mut seed: u64 = 0x5eed_2026_1228;
+        let mut rnd = |n: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) % n
+        };
+        for case in 0..200 {
+            let n = 20 + rnd(41) as usize;
+            let base: Vec<String> = (1..=n).map(|i| format!("line {i}")).collect();
+            // Three bands with a gap of two untouched lines between them.
+            let band = n / 3;
+            let edit = |rnd: &mut dyn FnMut(u64) -> u64, lo: usize, hi: usize, tag: &str| {
+                let mut v = base.clone();
+                let mut i = hi.saturating_sub(1);
+                while i > lo {
+                    match rnd(4) {
+                        0 => v[i] = format!("{tag} replaced {i}"),
+                        1 => v.insert(i, format!("{tag} inserted {i}")),
+                        _ => {}
+                    }
+                    i -= 1;
+                }
+                v.join("\n") + "\n"
+            };
+            let b = base.join("\n") + "\n";
+            let main = edit(&mut rnd, 0, band.saturating_sub(2), "main");
+            let a = edit(&mut rnd, band + 1, 2 * band - 2, "a");
+            let c = edit(&mut rnd, 2 * band + 1, n - 1, "c");
+            let fold = |left: &str, right: &str| -> String {
+                let out = fold_worktree(&input(vec![(
+                    "f.txt",
+                    FoldPath {
+                        base: s(&b),
+                        left: s(left),
+                        right: s(right),
+                    },
+                )]));
+                match out {
+                    FoldOutcome::Folded { files } => files["f.txt"].clone().unwrap(),
+                    FoldOutcome::Unchanged => left.to_string(),
+                    FoldOutcome::Skipped(k) => panic!("case {case}: {}", k.line()),
+                }
+            };
+            let ab = fold(&fold(&main, &a), &c);
+            let ca = fold(&fold(&main, &c), &a);
+            assert_eq!(ab, ca, "case {case}: the order changed the result");
+        }
     }
 }

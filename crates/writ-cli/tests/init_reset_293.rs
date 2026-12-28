@@ -45,29 +45,35 @@ impl Drop for Dir {
     }
 }
 
+/// Two tests in one process could otherwise build the same name: macOS
+/// gives `SystemTime` microsecond resolution, so two threads can read the
+/// same nanos (the CI failure on 679d63d).
+static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Run git in `dir`; on failure the assert shows git's own output.
+fn git_ok(dir: &Path, args: &[&str]) {
+    let o = run(dir, "git", args);
+    assert!(o.status.success(), "git {args:?} failed:\n{}", text(&o));
+}
+
 /// A git repository with `writ init -y` run and its files committed.
 fn project() -> (Dir, PathBuf) {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let root = std::env::temp_dir().join(format!("writ-293-{}-{nanos}", std::process::id()));
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let root = std::env::temp_dir().join(format!("writ-293-{}-{n}-{nanos}", std::process::id()));
     fs::create_dir_all(&root).unwrap();
     let d = Dir(root.clone());
-    assert!(run(&root, "git", &["init", "-q", "-b", "main"])
-        .status
-        .success());
+    git_ok(&root, &["init", "-q", "-b", "main"]);
     fs::write(root.join("app.py"), "print('hi')\n").unwrap();
-    run(&root, "git", &["add", "-A"]);
-    run(&root, "git", &["commit", "-q", "-m", "base"]);
+    git_ok(&root, &["add", "-A"]);
+    git_ok(&root, &["commit", "-q", "-m", "base"]);
     let o = writ(&root, &["init", "-y"]);
     assert!(o.status.success(), "{}", text(&o));
-    run(&root, "git", &["add", "-A"]);
-    run(
-        &root,
-        "git",
-        &["commit", "-q", "--no-verify", "-m", "writ init"],
-    );
+    git_ok(&root, &["add", "-A"]);
+    git_ok(&root, &["commit", "-q", "--no-verify", "-m", "writ init"]);
     (d, root)
 }
 

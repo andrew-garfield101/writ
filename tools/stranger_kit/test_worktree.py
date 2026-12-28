@@ -222,17 +222,11 @@ def test_finish_in_main_commits_a_hand_sealed_worktree_and_survival_is_green(pro
 @pytest.mark.parametrize("project", BINS, indirect=True)
 def test_finish_in_main_commits_a_hook_sealed_worktree_and_survival_is_green(project, request):
     """The stranger's real flow: they claim a spec in the worktree, their agent
-    edits there. Until item 3 rule 1 (finding 297) the hook seals the edit
-    under an auto spec of the agent's session identity, so finish marks the
-    claimed spec committed with "nothing new to commit" and leaves the line
-    out."""
+    edits there, and the hook seals the edit under that spec (item 3 rule 1,
+    finding 297)."""
     p = project
     wt = p.worktree("feat")
-    ok, first = p.supports_worktrees(wt)
-    request.applymarker(pytest.mark.xfail(strict=True, reason=(
-        "297 / item 3 rule 1: the hook seal goes to an auto spec, not the spec claimed in the "
-        "worktree (Amis, hook-attribution-3)" if ok else
-        f"no worktree support in this writ (0.4.7 refusal): {first}")))
+    xfail_without_support(request, p, wt)
     _finish_commits(p, wt, by_hook=True)
 
 

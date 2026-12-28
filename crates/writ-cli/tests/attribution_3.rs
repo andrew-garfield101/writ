@@ -475,7 +475,6 @@ impl Failures {
 /// main. Its Edit in the worktree is sealed under the worktree's claim; its
 /// Edit in main under main's.
 #[test]
-#[ignore = "item 3 rule 1: a worktree seal does not go to the firer's claim in that worktree (sprint 12 item 3, Amis)"]
 fn a_worktree_seal_goes_to_the_firers_claim_in_that_worktree_not_its_newest() {
     let p = Project::new("own-claim");
     let wt = p.sibling("wt-own");
@@ -535,7 +534,6 @@ fn guard_a_worktree_seal_goes_to_the_firers_only_claim() {
 /// there with no claim of its own. The seal goes to `sb`, its agent is the
 /// subagent, and hooks.log says `by: spec_workspace` naming bravo.
 #[test]
-#[ignore = "item 3 rule 1: a worktree seal does not go to the one spec claimed there (sprint 12 item 3, Amis)"]
 fn a_worktree_seal_goes_to_the_one_spec_another_identity_claimed_there() {
     let p = Project::new("foreign-claim");
     let wt = p.sibling("wt-foreign");
@@ -574,7 +572,6 @@ fn a_worktree_seal_goes_to_the_one_spec_another_identity_claimed_there() {
 
 /// 1c: two foreign open specs in the worktree: no guess, an auto spec.
 #[test]
-#[ignore = "item 3 rule 1: no auto spec line for two foreign claims (sprint 12 item 3, Amis)"]
 fn two_foreign_open_specs_in_a_worktree_mean_an_auto_spec() {
     let p = Project::new("two-foreign");
     let wt = p.sibling("wt-two");
@@ -633,7 +630,6 @@ fn guard_spec_workspace_routing_never_applies_in_main() {
 /// worktree writes a.txt there; the write is bravo's by cwd, and alpha's
 /// window from the other checkout never competes.
 #[test]
-#[ignore = "item 3 rule 2: a worktree write is not attributed by cwd (sprint 12 item 3, Amis)"]
 fn a_worktree_write_is_attributed_by_cwd_and_main_windows_never_compete() {
     let p = Project::new("cwd");
     let wt = p.sibling("wt-cwd");
@@ -677,7 +673,6 @@ fn a_worktree_write_is_attributed_by_cwd_and_main_windows_never_compete() {
 /// worktrees: identical mtimes, overlapping windows). Each write is sealed
 /// to the subagent whose worktree holds it, by cwd.
 #[test]
-#[ignore = "item 3 rule 2: same-instant writes in two worktrees are not each attributed by cwd (sprint 12 item 3, Amis)"]
 fn two_background_subagents_in_separate_worktrees_writing_at_once_each_get_their_own() {
     let p = Project::new("two-subagents");
     let (ida, idb) = ("aaaa111122223333a", "bbbb444455556666b");
@@ -749,7 +744,6 @@ fn two_background_subagents_in_separate_worktrees_writing_at_once_each_get_their
 /// closed more than 5 s before it, outside 254's span). Sealed to alpha,
 /// `by: exact_window`.
 #[test]
-#[ignore = "item 3 rule 3: the shared tree seal does not say by: exact_window (sprint 12 item 3, Amis)"]
 fn in_a_shared_tree_the_one_covering_window_seals_by_exact_window() {
     let p = Project::new("exact");
     p.claim(&p.main, ALPHA.agent, "sa");
@@ -813,7 +807,6 @@ fn guard_a_lone_window_still_seals_by_window_only() {
 /// Stop seals it to amis. Run for both shapes: `backgroundTaskId` alone, and
 /// `run_in_background: true` in the input.
 #[test]
-#[ignore = "item 3 rule 4 (279): a backgrounded Bash window closes at launch and another identity's drain claims its write (sprint 12 item 3, Amis)"]
 fn a_backgrounded_bash_window_stays_open_and_its_late_write_is_its_own() {
     let mut f = Failures::default();
     for (tag, rib) in [("bg-id", false), ("bg-input", true)] {
@@ -876,7 +869,6 @@ fn a_backgrounded_bash_window_stays_open_and_its_late_write_is_its_own() {
 /// The stale limit: a backgrounded window older than the named 30 minute
 /// constant is closed by the next firing, and hooks.log says so.
 #[test]
-#[ignore = "item 3 rule 4: an open background window past the stale limit is closed silently or not at all (sprint 12 item 3, Amis)"]
 fn a_background_window_past_the_stale_limit_closes_with_a_hooks_log_line() {
     let p = Project::new("stale");
     let amis = Who {
@@ -981,7 +973,6 @@ fn an_identity_never_drains_a_path_another_sealed_when_no_own_window_covers_the_
 /// (command_text), a lone window (window_only), an ambiguous ask. Every
 /// record whose outcome is sealed or ambiguous carries `by` from the seven.
 #[test]
-#[ignore = "item 3 rule 5: sealed and asked records do not all name their by (sprint 12 item 3, Amis)"]
 fn every_sealed_or_asked_record_names_its_by() {
     let p = Project::new("by");
     p.claim(&p.main, ALPHA.agent, "sa");

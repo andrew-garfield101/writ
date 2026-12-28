@@ -196,16 +196,14 @@ EXPECTED_IGNORED = {
     "f136_info_note_on_a_committed_spec_survives_the_bound_in_both_tiers",  # 136 info variant (Haris)
     "repo::tests::f222_concurrent_seals_and_updates_lose_no_sealed_by",  # 222: fix built and held out of 0.4.6 (7% over the 50x5 line); remove when 222 proper lands
     # Sprint 8 (0.4.5), assertions before the code (Bri, harness-0-4-5); remove each as it lands.
-    # Sprint 12 item 3 (hook attribution by cwd, exact window, spec workspace; 279), assertions before the code (Bri, assert-attribution-3); Amis removes each as it passes.
-    "a_worktree_seal_goes_to_the_firers_claim_in_that_worktree_not_its_newest",
-    "a_worktree_seal_goes_to_the_one_spec_another_identity_claimed_there",
-    "two_foreign_open_specs_in_a_worktree_mean_an_auto_spec",
-    "a_worktree_write_is_attributed_by_cwd_and_main_windows_never_compete",
-    "two_background_subagents_in_separate_worktrees_writing_at_once_each_get_their_own",
-    "in_a_shared_tree_the_one_covering_window_seals_by_exact_window",
-    "a_backgrounded_bash_window_stays_open_and_its_late_write_is_its_own",
-    "a_background_window_past_the_stale_limit_closes_with_a_hooks_log_line",
-    "every_sealed_or_asked_record_names_its_by",
+    # Sprint 12 status Worktrees block (301, 302), assertions before the code (Bri, assert-status-worktrees); Amis removes each as it passes.
+    "status_lists_worktrees_in_their_own_block_ready_with_their_done_specs",
+    "status_never_shows_a_worktree_as_a_workspace_or_advises_converge_all",
+    "after_a_finish_a_committed_worktree_reads_committed_in_its_commit",
+    "a_skipped_worktree_reads_skipped_with_its_reason",
+    "a_worktree_with_nothing_sealed_reads_nothing_new",
+    "a_removed_worktree_reads_gone_until_the_next_finish_folds_it",
+    "with_no_worktrees_json_carries_an_empty_array",
 }
 # Gate checks waiting on an implementation: reported, not failed, and a
 # problem once they pass (remove the entry then), like EXPECTED_IGNORED.

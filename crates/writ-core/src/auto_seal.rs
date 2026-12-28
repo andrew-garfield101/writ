@@ -25,7 +25,7 @@
 //! same `CLAUDE_CODE_SESSION_ID`, finding 135); a subagent's is
 //! `<parent id>-<first 8 of agent_id>`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -135,9 +135,29 @@ pub struct HookInput {
     pub cwd: Option<String>,
     #[serde(default)]
     pub tool_use_id: Option<String>,
+    /// Finding 279: read only for `backgroundTaskId` (a Bash call Claude
+    /// Code put in the background).
+    #[serde(default)]
+    pub tool_response: Option<Value>,
 }
 
 impl HookInput {
+    /// Finding 279: this Bash call runs in the background: its PostToolUse
+    /// came at launch (`tool_response.backgroundTaskId`, or
+    /// `tool_input.run_in_background`).
+    fn backgrounded(&self) -> bool {
+        self.tool_response
+            .as_ref()
+            .and_then(|r| r.get("backgroundTaskId"))
+            .is_some_and(|v| !v.is_null())
+            || self
+                .tool_input
+                .as_ref()
+                .and_then(|i| i.get("run_in_background"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+    }
+
     /// The edited file: `tool_input.file_path`, or `notebook_path` for
     /// NotebookEdit (finding 132).
     pub fn edited_path(&self) -> Option<String> {
@@ -178,6 +198,10 @@ pub fn run(cwd: &Path, stdin: &str) -> HookOutcome {
     };
     let writ_dir = loc.writ_dir.clone();
     HOOK_ROOT.with(|r| *r.borrow_mut() = Some(loc.root.clone()));
+    PATH_BY.with(|m| m.borrow_mut().clear());
+    SPEC_HOLDER.with(|h| *h.borrow_mut() = None);
+    let stale_log = HookLog::new(&writ_dir, started);
+    close_stale_background(&writ_dir, &stale_log);
     let mut log = HookLog::new(&writ_dir, started);
     let input: HookInput = match serde_json::from_str(stdin.trim()) {
         Ok(v) => v,
@@ -271,6 +295,13 @@ impl HookLog {
         if let Some(m) = entry.as_object_mut() {
             if self.failure && m.get("event").and_then(Value::as_str) == Some(POST_EVENT) {
                 m.insert("event".into(), json!(POST_FAILURE_EVENT));
+            }
+            // Item 3: every asked record names how writ decided; an ask is
+            // made from windows alone (none could decide).
+            if m.get("outcome").and_then(Value::as_str) == Some("ambiguous")
+                && !m.contains_key("by")
+            {
+                m.insert("by".into(), json!("window_only"));
             }
             m.insert(
                 "ts".into(),
@@ -975,9 +1006,21 @@ fn seal_paths_auto(
         None => repo,
     };
 
+    let holder = SPEC_HOLDER.with(|h| h.borrow().clone());
     let entry = |rel: &str, extra: Value| -> Value {
-        let mut v =
-            json!({"event": event, "tool": tool, "path": rel, "agent": who.id, "spec": spec});
+        // Item 3: every record says how writ decided; a seal routed to the
+        // spec another identity claimed in this worktree says so and names
+        // the holder.
+        let by = match &holder {
+            Some(_) => "spec_workspace",
+            None => by_of(rel, tool),
+        };
+        let mut v = json!({"event": event, "tool": tool, "path": rel, "agent": who.id,
+            "spec": spec, "by": by});
+        if let (Some(h), Some(m)) = (&holder, v.as_object_mut()) {
+            m.insert("holder".into(), json!(h));
+            m.insert("path_by".into(), json!(by_of(rel, tool)));
+        }
         if let (Some(m), Some(x)) = (v.as_object_mut(), extra.as_object()) {
             m.extend(x.clone());
         }
@@ -1180,6 +1223,11 @@ const BASH_DIR: &str = "agents/claudecode/bash";
 /// live one (its Post never came and its Stop never ran).
 const WINDOW_STALE_SECS: i64 = 30 * 60;
 
+/// Finding 279: a backgrounded Bash call's window stays open past its
+/// PostToolUse until the identity's Stop or SessionEnd; one open this long
+/// is closed stale, and hooks.log says so (`window_closed_stale`).
+const BACKGROUND_WINDOW_STALE_SECS: i64 = WINDOW_STALE_SECS;
+
 /// One open Bash call: who, what it runs, and the tree before it.
 #[derive(Debug, serde::Serialize, Deserialize)]
 struct BashWindow {
@@ -1196,6 +1244,17 @@ struct BashWindow {
     /// The tree before the call; dropped once the window closes.
     #[serde(default)]
     sig: crate::state::TreeSignature,
+    /// Item 3: the checkout top the call ran in (a linked worktree's own
+    /// top, or the main checkout). Windows of another checkout never
+    /// compete for this checkout's files. None on windows from before 0.4.8
+    /// (read as the main checkout).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    root: Option<String>,
+    /// Finding 279: a call Claude Code ran in the background. Its
+    /// PostToolUse comes at launch, so the window stays open until the
+    /// identity's Stop or SessionEnd, or [`BACKGROUND_WINDOW_STALE_SECS`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    background: bool,
 }
 
 impl BashWindow {
@@ -1261,6 +1320,8 @@ fn bash_pre(writ_dir: &Path, input: &HookInput, log: &HookLog) -> WritResult<()>
         at: chrono::Utc::now(),
         end: None,
         sig: tree_sig(&root),
+        root: Some(root.display().to_string()),
+        background: false,
     };
     let snapshot_ms = t.elapsed().as_millis() as u64;
     let path = window_path(writ_dir, &who.id, &id);
@@ -1301,11 +1362,63 @@ fn other_windows(writ_dir: &Path, agent: &str) -> Vec<BashWindow> {
             }
             continue;
         }
-        if w.agent != agent {
+        if w.agent != agent && same_checkout(&w, writ_dir) {
             out.push(w);
         }
     }
     out
+}
+
+/// Item 3: true when `w` ran in the checkout this firing runs in. A window
+/// with no recorded root ran in the main checkout (before 0.4.8).
+fn same_checkout(w: &BashWindow, writ_dir: &Path) -> bool {
+    let here = hook_root(writ_dir);
+    match &w.root {
+        Some(r) => Path::new(r) == here,
+        None => writ_dir.parent().is_some_and(|m| m == here),
+    }
+}
+
+/// Item 3: true when this firing runs in a linked git worktree.
+fn in_worktree() -> bool {
+    HOOK_ROOT.with(|r| {
+        r.borrow()
+            .as_deref()
+            .is_some_and(|root| crate::locate::worktree_at(root).is_some())
+    })
+}
+
+thread_local! {
+    /// Item 3: how each path of this firing was decided (`by` in
+    /// hooks.log), one of seven (CC ruling): `cwd`, `exact_window`,
+    /// `command_text`, `window_only`, `edit_tool`, `spec_workspace` (set
+    /// with [`SPEC_HOLDER`]) and `drain`, a deferred seal of the identity's
+    /// own pending path, whatever hook triggered it (a lock timeout retry,
+    /// a late window close at PreToolUse or UserPromptSubmit, Stop,
+    /// SessionEnd). Set by the attribution, read when the seal is logged.
+    static PATH_BY: std::cell::RefCell<HashMap<String, &'static str>> =
+        std::cell::RefCell::new(HashMap::new());
+    /// Item 3: the holder of the spec claimed in this worktree by another
+    /// identity that this firing's seal went to (`by: spec_workspace`).
+    static SPEC_HOLDER: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+fn set_by(rel: &str, by: &'static str) {
+    PATH_BY.with(|m| {
+        m.borrow_mut().insert(rel.to_string(), by);
+    });
+}
+
+/// The `by` of a sealed or asked record for `rel` sealed under `tool`.
+fn by_of(rel: &str, tool: &str) -> &'static str {
+    if let Some(b) = PATH_BY.with(|m| m.borrow().get(rel).copied()) {
+        return b;
+    }
+    match tool {
+        "retry" | "Stop" | "SessionEnd" | LATE_PRE | LATE_PROMPT => "drain",
+        "Bash" => "window_only",
+        _ => "edit_tool",
+    }
 }
 
 /// This identity's open windows (Stop closes them).
@@ -1319,6 +1432,45 @@ fn own_windows(writ_dir: &Path, agent: &str) -> Vec<(PathBuf, BashWindow)> {
             (w.agent == agent && w.end.is_none()).then(|| (e.path(), w))
         })
         .collect()
+}
+
+/// Finding 279: any firing closes every background window older than
+/// [`BACKGROUND_WINDOW_STALE_SECS`], whoever's it is, with one hooks.log
+/// record (`window_closed_stale`). Its later writes are then asked about,
+/// never sealed to it.
+fn close_stale_background(writ_dir: &Path, log: &HookLog) {
+    let Ok(rd) = fs::read_dir(writ_dir.join(BASH_DIR)) else {
+        return;
+    };
+    let now = chrono::Utc::now();
+    for e in rd.flatten() {
+        let Some(w) = fs::read_to_string(e.path())
+            .ok()
+            .and_then(|t| serde_json::from_str::<BashWindow>(&t).ok())
+        else {
+            continue;
+        };
+        if w.background
+            && w.end.is_none()
+            && (now - w.at).num_seconds() >= BACKGROUND_WINDOW_STALE_SECS
+        {
+            log.write(json!({"event": null, "tool": "Bash", "agent": w.agent,
+                "outcome": "window_closed_stale", "tool_use_id": w.tool_use_id,
+                "age_ms": (now - w.at).num_milliseconds(),
+                "detail": format!("a background call's window open past {} minutes; closed stale", BACKGROUND_WINDOW_STALE_SECS / 60)}));
+            close_window_at(&e.path(), w, now);
+        }
+    }
+}
+
+/// Finding 279: keep a background call's window open, its tree signature
+/// moved to now (what it wrote so far was just attributed).
+fn keep_open_background(path: &Path, mut w: BashWindow, root: &Path) {
+    w.background = true;
+    w.sig = tree_sig(root);
+    if let Ok(json) = serde_json::to_string(&w) {
+        let _ = crate::fsutil::atomic_write(path, json.as_bytes());
+    }
 }
 
 /// Close a window: record its end, drop its tree signature.
@@ -1750,6 +1902,7 @@ fn bash_attribution(
     // inside this window are nobody's change: not asked, not sealed.
     let own_writes = crate::own_writes::load(writ_dir, WINDOW_STALE_SECS);
     let wall = chrono::Utc::now();
+    let worktree = in_worktree();
     for rel in changed {
         let mtime = now.files.get(&rel).map(|f| f.1);
         if let Some(o) = own_writes.iter().find(|o| o.covers(&rel, mtime, wall)) {
@@ -1774,6 +1927,14 @@ fn bash_attribution(
             amb.paths.remove(&rel);
             amb_changed = true;
         }
+        // Item 3: in a linked worktree where no other identity's call ran,
+        // the write is the firing identity's by where it ran, no window
+        // compared.
+        if worktree && others.is_empty() {
+            set_by(&rel, "cwd");
+            v.mine.push(rel);
+            continue;
+        }
         let (owner, coarse) = attribute(mtime, w, now_ns, &others);
         let owner = match owner {
             Owner::Ambiguous(who) => {
@@ -1790,6 +1951,7 @@ fn bash_attribution(
                             "attributed_by": crate::seal::ATTRIBUTED_BY_COMMAND_TEXT,
                             "detail": "exactly one candidate's command names the path"}));
                         if c == w.agent {
+                            set_by(&rel, "command_text");
                             v.by_text.push(rel);
                         }
                         continue;
@@ -1826,6 +1988,7 @@ fn bash_attribution(
                                 "attributed_by": crate::seal::ATTRIBUTED_BY_COMMAND_TEXT,
                                 "detail": "exactly one candidate's command names the path"}));
                             if c == w.agent {
+                                set_by(&rel, "command_text");
                                 v.by_text.push(rel);
                             }
                             continue;
@@ -1834,7 +1997,7 @@ fn bash_attribution(
                             let told = Told::load(writ_dir, &w.agent).first_time(&rel, "ambiguous")
                                 && shown;
                             log.write(json!({"event": event, "tool": "Bash", "path": rel,
-                                "agent": w.agent, "outcome": "ambiguous", "agents": who,
+                                "agent": w.agent, "outcome": "ambiguous", "agents": who, "by": "window_only",
                                 "likelier": likelier, "coarse_mtime": coarse, "told": told,
                                 "detail": "only this window was open at the write, but another agent's window closed just before it, and no command text or spec scope names the path"}));
                             amb.paths.insert(rel.clone(), (hash, who.clone()));
@@ -1859,6 +2022,21 @@ fn bash_attribution(
                         "agent": w.agent, "outcome": "window_only", "by": "window_only",
                         "detail": "attributed on this agent's window alone: no command text or spec scope names the path"}));
                 }
+                // Item 3: with other identities' calls in this checkout, the
+                // write fell inside this call's Pre to Post span and no one
+                // else's (no grace margin): `exact_window`. With no other
+                // identity's call at all, the lone window: `window_only`.
+                // Its own command naming the path says so first.
+                set_by(
+                    &rel,
+                    if text {
+                        "command_text"
+                    } else if others.is_empty() {
+                        "window_only"
+                    } else {
+                        "exact_window"
+                    },
+                );
                 v.mine.push(rel)
             }
             // Resolved to Mine or recorded above; a hook never panics.
@@ -1869,7 +2047,7 @@ fn bash_attribution(
             Owner::Ambiguous(who) => {
                 let told = Told::load(writ_dir, &w.agent).first_time(&rel, "ambiguous") && shown;
                 log.write(json!({"event": event, "tool": "Bash", "path": rel,
-                    "agent": w.agent, "outcome": "ambiguous", "agents": who,
+                    "agent": w.agent, "outcome": "ambiguous", "agents": who, "by": "window_only",
                     "coarse_mtime": coarse, "told": told}));
                 amb.paths.insert(rel.clone(), (hash, who.clone()));
                 amb_changed = true;
@@ -1918,9 +2096,21 @@ fn close_late(
             continue;
         }
         let at = chrono::Utc::now();
+        // Finding 279: a background call's window outlives this identity's
+        // next call and prompt; only its Stop (or SessionEnd) closes it, or
+        // age, recorded as a stale close.
+        let stale = (at - w.at).num_seconds() >= BACKGROUND_WINDOW_STALE_SECS;
+        if w.background && event != "Stop" && !stale {
+            continue;
+        }
         let v = bash_attribution(writ_dir, &root, &w, event, false, log);
+        let outcome = match (w.background, stale) {
+            (true, true) => "window_closed_stale",
+            (true, false) => "background_window_closed",
+            _ => "window_closed_late",
+        };
         log.write(json!({"event": event, "tool": "Bash", "agent": who.id,
-            "outcome": "window_closed_late", "tool_use_id": w.tool_use_id,
+            "outcome": outcome, "tool_use_id": w.tool_use_id,
             "age_ms": (at - w.at).num_milliseconds()}));
         close_window_at(&path, w, at);
         if !v.mine.is_empty() || !v.by_text.is_empty() {
@@ -1965,7 +2155,17 @@ fn bash_post(writ_dir: &Path, input: &HookInput, log: &HookLog) -> WritResult<Op
     let v = bash_attribution(writ_dir, &root, &w, POST_EVENT, true, log);
     let (mine, by_text, amb, likelier) = (v.mine, v.by_text, v.tell, v.tell_likelier);
     let started = w.at;
-    close_window(&path, w);
+    if input.backgrounded() {
+        // Finding 279: the command still runs; what it wrote so far is
+        // sealed now and the window stays open, rebased to the tree as of
+        // now, so its later writes stay its own.
+        keep_open_background(&path, w, &root);
+        log.write(json!({"event": POST_EVENT, "tool": "Bash", "agent": who.id,
+            "outcome": "window_kept_open", "tool_use_id": id,
+            "detail": "a background call: its window stays open until this agent's Stop or SessionEnd"}));
+    } else {
+        close_window(&path, w);
+    }
     let mut tell: Vec<String> = Vec::new();
     if !mine.is_empty() || !by_text.is_empty() {
         if let Some(line) = seal_for(writ_dir, input, &who, "Bash", &mine, &by_text, log)? {
@@ -2207,9 +2407,16 @@ fn spec_for(
     work: &str,
 ) -> WritResult<String> {
     let specs = repo.list_specs()?;
+    // Item 3: in a linked worktree only specs claimed or made there count;
+    // in the main checkout the 0.4.7 rule stands (own claim or auto spec).
+    let ws = repo.worktree().map(|_| repo.active_workspace().to_string());
+    let here = |s: &Spec| match &ws {
+        Some(w) => s.workspace.as_deref() == Some(w.as_str()),
+        None => true,
+    };
     let mut held: Vec<&Spec> = specs
         .iter()
-        .filter(|s| s.claimed_by.as_deref() == Some(who.id.as_str()) && is_open(s))
+        .filter(|s| s.claimed_by.as_deref() == Some(who.id.as_str()) && is_open(s) && here(s))
         .collect();
     if held.len() > 1 {
         if let Some(s) = held
@@ -2240,12 +2447,40 @@ fn spec_for(
     let created: Vec<&Spec> = specs
         .iter()
         .filter(|s| {
-            s.claimed_by.is_none() && s.created_by.as_deref() == Some(who.id.as_str()) && is_open(s)
+            s.claimed_by.is_none()
+                && s.created_by.as_deref() == Some(who.id.as_str())
+                && is_open(s)
+                && here(s)
         })
         .collect();
     if created.len() == 1 {
         repo.spec_claim(&created[0].id, &who.id)?;
         return Ok(created[0].id.clone());
+    }
+    // Item 3 (CC ruling): in a linked worktree, the one open spec another
+    // identity claimed there takes the seal; the seal's agent stays the
+    // firing identity and the record names the holder. Two or more: no
+    // guess, an auto spec as before.
+    if ws.is_some() {
+        let theirs: Vec<&Spec> = specs
+            .iter()
+            .filter(|s| is_open(s) && here(s) && s.claimed_by.is_some() && s.auto.is_none())
+            .collect();
+        if let [s] = theirs.as_slice() {
+            SPEC_HOLDER.with(|h| *h.borrow_mut() = s.claimed_by.clone());
+            return Ok(s.id.clone());
+        }
+        if theirs.len() > 1 {
+            let ids: Vec<&str> = theirs.iter().map(|s| s.id.as_str()).collect();
+            let holders: Vec<&str> = theirs
+                .iter()
+                .filter_map(|s| s.claimed_by.as_deref())
+                .collect();
+            HookLog::new(repo.writ_dir(), Instant::now()).write(json!({
+                "event": POST_EVENT, "path": rel, "agent": who.id,
+                "outcome": "auto_spec_instead", "specs": ids, "holders": holders,
+                "detail": "more than one open spec is claimed in this worktree by other agents; writ does not guess, so the seal goes to an auto spec"}));
+        }
     }
     create_auto_spec(repo, who, input, Some(work))
 }
@@ -2609,6 +2844,11 @@ fn session_end(writ_dir: &Path, input: &HookInput, raw: &str, log: &HookLog) -> 
                     .and_then(|t| serde_json::from_str::<BashWindow>(&t).ok())
                     .filter(|w| w.end.is_none())
                 {
+                    if w.background {
+                        log.write(json!({"event": "SessionEnd", "tool": "Bash",
+                            "agent": w.agent, "outcome": "background_window_closed",
+                            "tool_use_id": w.tool_use_id}));
+                    }
                     close_window(&e.path(), w);
                 }
             }
@@ -2822,6 +3062,8 @@ mod tests {
             at: t(start_s),
             end: end_s.map(t),
             sig: Default::default(),
+            root: None,
+            background: false,
         }
     }
 

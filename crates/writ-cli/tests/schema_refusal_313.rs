@@ -300,6 +300,63 @@ fn f314_doctor_names_a_hook_that_cannot_read_the_store() {
     );
 }
 
+/// Finding 319: with no installer to name (a hook writ at an unmanaged
+/// path, as on a CI runner with no writ installed), the finding still says
+/// the fix is for a human.
+#[test]
+fn f319_an_unknown_installer_still_says_the_fix_is_for_a_human() {
+    let p = Project::new("unknown");
+    let bin = p.root.join("tools");
+    fs::create_dir_all(&bin).unwrap();
+    let fake = bin.join("writ");
+    fs::write(&fake, "#!/bin/sh\nexit 0\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let ts = (chrono::Utc::now() + chrono::Duration::seconds(2))
+        .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+        .to_string();
+    fs::write(p.root.join("app.txt"), "one\ntwo\nthree\n").unwrap();
+    append_log(&p, &probe_records(&ts));
+    let out = Command::new(env!("CARGO_BIN_EXE_writ"))
+        .args(["doctor", "--format", "json"])
+        .current_dir(&p.root)
+        .env("WRIT_AGENT_ID", "colleague")
+        .env("WRIT_BIN", &fake)
+        .env_remove("CLAUDECODE")
+        .env_remove("CLAUDE_CODE_SESSION_ID")
+        .env_remove("WRIT_FORMAT")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let v: Value = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("doctor json ({e}):\n{}", combined(&out)));
+    let f = v["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| {
+            f["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("cannot read this store"))
+        })
+        .unwrap_or_else(|| panic!("a schema refusal finding: {v:#}"))
+        .clone();
+    let m = f["message"].as_str().unwrap();
+    assert!(
+        m.contains("upgrade writ with the tool that installed it"),
+        "fixture: the unknown installer branch: {m}"
+    );
+    assert!(
+        m.contains("the fix is for a human"),
+        "319: whose fix it is, with no command to print: {m}"
+    );
+    assert_eq!(f["severity"], "red", "{f:#}");
+    assert!(f["anyone_may_fix"] == false, "{f:#}");
+}
+
 #[test]
 fn f314_guard_a_refusal_older_than_the_last_seal_is_history() {
     let p = Project::new("old");

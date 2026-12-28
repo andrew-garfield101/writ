@@ -39,7 +39,7 @@ claude -c "writ spec claim ghost --agent ghost-session && :" > /dev/null
 # The live holder also runs the end hook (a host reporting an end while its
 # process lives on): the pid proof must still decide.
 claude -c "writ spec claim live --agent live-session && echo '{\"hook_event_name\":\"SessionEnd\",\"reason\":\"other\"}' | sh -c \"\$END_HOOK\" && sleep 60" > /dev/null 2>&1 &
-live_pid=$!; trap 'kill $live_pid 2>/dev/null || true' EXIT
+live_pid=$!; trap 'kill $live_pid 2>/dev/null || true; rc_cleanup' EXIT
 for _ in $(seq 50); do ls .writ/agents/claudecode/ended/*.json > /dev/null 2>&1 && break; sleep 0.1; done
 # Finding 275: claim under a session like the others, so the record holds a pid
 # however this check is launched (a detached plain writ records none by design).

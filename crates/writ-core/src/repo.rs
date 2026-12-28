@@ -3104,6 +3104,24 @@ impl Repository {
         Ok((seal, warning, scope))
     }
 
+    /// Of `paths`, those with an unsealed change (finding 306: what a seal
+    /// of them would hold). Order kept. Falls back to the full scan when a
+    /// path is not a plain file.
+    pub fn pending_among(&self, paths: &[String]) -> WritResult<Vec<String>> {
+        let index = self.load_index()?;
+        let rules = self.ignore_rules();
+        let state = match state::compute_state_for_paths(&self.root, &index, &rules, paths) {
+            Some(s) => s,
+            None => state::compute_state(&self.root, &index, &rules),
+        };
+        let changed: HashSet<&str> = state.changes.iter().map(|f| f.path.as_str()).collect();
+        Ok(paths
+            .iter()
+            .filter(|p| changed.contains(p.as_str()))
+            .cloned()
+            .collect())
+    }
+
     /// When the newest seal at global HEAD was made (findings 314). `None`
     /// with no seal, or when HEAD cannot be read.
     pub fn last_seal_time(&self) -> Option<DateTime<Utc>> {

@@ -685,7 +685,7 @@ fn seal_for(
     let work = if all.is_empty() {
         work_summary(tool, std::slice::from_ref(&first))
     } else {
-        work_summary(tool, &all)
+        work_summary(tool, &named_changes(&repo, &all))
     };
     let spec = spec_for(&repo, who, input, &first, &work)?;
     // Ruling 149 (2): seal what this identity left pending first (a lock
@@ -737,6 +737,17 @@ fn seal_for(
 /// The hook's seal summary for `tool` sealing `paths`: `auto: Edit a.txt`,
 /// or `auto: Bash 2 paths: a.txt, b.txt`. Finding 270: an auto spec is
 /// titled from the same words, the work and never the prompt.
+/// Finding 306: the paths of `paths` a seal would hold (those with an
+/// unsealed change), for a title or summary; all of `paths` when none has
+/// one or the check fails (the seal then says nothing to seal, or holds a
+/// path finding 253 lets it take).
+fn named_changes(repo: &Repository, paths: &[String]) -> Vec<String> {
+    match repo.pending_among(paths) {
+        Ok(changed) if !changed.is_empty() => changed,
+        _ => paths.to_vec(),
+    }
+}
+
 fn work_summary(tool: &str, paths: &[String]) -> String {
     match paths {
         [one] => format!("{AUTO_PREFIX} {tool} {one}"),
@@ -1130,7 +1141,7 @@ fn seal_paths_auto(
         touched.save();
         return Ok(out);
     }
-    let summary = work_summary(tool, &ok);
+    let summary = work_summary(tool, &named_changes(repo, &ok));
     let seal = |repo: &Repository| {
         repo.seal_paths(
             agent_identity(&who.id),
@@ -2853,7 +2864,8 @@ fn sweep(writ_dir: &Path, input: &HookInput, log: &HookLog) -> WritResult<()> {
         }
         Err(e) => return Err(e),
     };
-    let spec = spec_for(&repo, &who, input, &due[0], &work_summary("Stop", &due))?;
+    let work = work_summary("Stop", &named_changes(&repo, &due));
+    let spec = spec_for(&repo, &who, input, &due[0], &work)?;
     seal_paths_auto(&repo, &who, &spec, "Stop", &due, None, &mut touched, log)?;
     Ok(())
 }
@@ -2924,7 +2936,7 @@ fn session_end(writ_dir: &Path, input: &HookInput, raw: &str, log: &HookLog) -> 
             &who,
             input,
             &due[0],
-            &work_summary("SessionEnd", &due),
+            &work_summary("SessionEnd", &named_changes(&repo, &due)),
         ) {
             Ok(spec) => {
                 seal_paths_auto(

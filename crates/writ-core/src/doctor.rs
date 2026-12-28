@@ -2286,14 +2286,21 @@ fn check_store_refused(
         "a hook ran writ {version} at {at}, which cannot read this store ({schema}); {edits}; {}",
         up.text
     );
-    vec![DoctorFinding::new(
+    let mut f = DoctorFinding::new(
         CHECK_VERSION_SKEW,
         Severity::Red,
         msg,
         up.fix_command.unwrap_or_default(),
         paths,
-    )
-    .for_human("it upgrades the writ the hooks run, outside the repository")]
+    );
+    // Finding 319: whose fix it is, in every installer branch, also when
+    // there is no command to print (an unknown installer, or no hook writ
+    // found at all); `for_human` adds the phrase only to a printed fix.
+    f.anyone_may_fix = false;
+    f.message.push_str(
+        "; the fix is for a human: it upgrades the writ the hooks run, outside the repository",
+    );
+    vec![f]
 }
 
 fn check_version_skew(root: &Path) -> Vec<DoctorFinding> {
@@ -2351,7 +2358,7 @@ fn managed_text_skew(generated_by: Option<&str>, paths: Vec<String>) -> DoctorFi
             paths,
         )
         .for_human("it upgrades writ on this machine"),
-        Some(g) if order == Some(std::cmp::Ordering::Equal) => DoctorFinding::new(
+        Some(_) if order == Some(std::cmp::Ordering::Equal) => DoctorFinding::new(
             CHECK_VERSION_SKEW,
             Severity::Yellow,
             format!(

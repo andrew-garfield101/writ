@@ -1,5 +1,21 @@
 # Shared helpers for bench/release_checks scripts (sourced, not run).
 # rc_setup <marker> <prefix> [SCRATCH_DIR]: validate and enter the scratch dir.
+# A scratch dir rc_setup made itself (no SCRATCH_DIR given) is removed when the
+# check exits 0 and kept, with its path printed, when it fails. A SCRATCH_DIR
+# the caller names is never removed. A script that sets its own EXIT trap calls
+# rc_cleanup from it.
+RC_OWN_SCRATCH=""
+rc_cleanup() {
+    local rc=$?
+    if [ -n "$RC_OWN_SCRATCH" ]; then
+        if [ "$rc" -eq 0 ]; then
+            cd / && rm -rf "$RC_OWN_SCRATCH"
+        else
+            echo "scratch kept: $RC_OWN_SCRATCH" >&2
+        fi
+    fi
+    return "$rc"
+}
 rc_setup() {
     local mark="$1" prefix="$2" d="${3:-}"
     if [ -n "$d" ]; then
@@ -11,6 +27,8 @@ rc_setup() {
     else
         local tmp="${TMPDIR:-/tmp}"
         d="$(mktemp -d "${tmp%/}/$prefix.XXXXXX")"
+        RC_OWN_SCRATCH="$(cd "$d" && pwd -P)"
+        trap rc_cleanup EXIT
     fi
     cd "$d"; touch "$mark"; D="$(pwd -P)"
     echo "scratch: $D"

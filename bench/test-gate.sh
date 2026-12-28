@@ -196,14 +196,6 @@ EXPECTED_IGNORED = {
     "f136_info_note_on_a_committed_spec_survives_the_bound_in_both_tiers",  # 136 info variant (Haris)
     "repo::tests::f222_concurrent_seals_and_updates_lose_no_sealed_by",  # 222: fix built and held out of 0.4.6 (7% over the 50x5 line); remove when 222 proper lands
     # Sprint 8 (0.4.5), assertions before the code (Bri, harness-0-4-5); remove each as it lands.
-    # Sprint 12 status Worktrees block (301, 302), assertions before the code (Bri, assert-status-worktrees); Amis removes each as it passes.
-    "status_lists_worktrees_in_their_own_block_ready_with_their_done_specs",
-    "status_never_shows_a_worktree_as_a_workspace_or_advises_converge_all",
-    "after_a_finish_a_committed_worktree_reads_committed_in_its_commit",
-    "a_skipped_worktree_reads_skipped_with_its_reason",
-    "a_worktree_with_nothing_sealed_reads_nothing_new",
-    "a_removed_worktree_reads_gone_until_the_next_finish_folds_it",
-    "with_no_worktrees_json_carries_an_empty_array",
 }
 # Gate checks waiting on an implementation: reported, not failed, and a
 # problem once they pass (remove the entry then), like EXPECTED_IGNORED.

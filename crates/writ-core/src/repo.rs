@@ -3878,6 +3878,8 @@ impl Repository {
             commit_mode,
             untracked_changes,
             specless,
+            // Findings 301, 302: filled by `writ status` from git.
+            worktrees: Vec::new(),
         })
     }
 

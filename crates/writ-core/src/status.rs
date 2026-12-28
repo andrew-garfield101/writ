@@ -39,6 +39,10 @@ pub struct StatusOutput {
     /// HEAD; counted in `total_files_changed`, and no finish commits them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub specless: Vec<crate::seal_scope::SpeclessFile>,
+    /// Findings 301, 302: every git worktree of this checkout, in id order,
+    /// with where its work stands; always present (`[]` when none).
+    #[serde(default)]
+    pub worktrees: Vec<crate::worktree_status::WorktreeStatus>,
 }
 
 /// Summary of agent counts by activity state.
@@ -101,6 +105,7 @@ mod tests {
             commit_mode: "user".into(),
             untracked_changes: vec![],
             specless: vec![],
+            worktrees: vec![],
         };
         let json = serde_json::to_string(&status).unwrap();
         assert!(json.contains("test-project"));
@@ -170,6 +175,7 @@ mod tests {
             commit_mode: "propose".into(),
             untracked_changes: vec![],
             specless: vec![],
+            worktrees: vec![],
         };
         let json = serde_json::to_string_pretty(&status).unwrap();
         let parsed: StatusOutput = serde_json::from_str(&json).unwrap();

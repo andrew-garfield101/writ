@@ -56,6 +56,7 @@ pub mod status;
 pub mod watch;
 pub mod why;
 pub mod workspace;
+pub mod worktree_status;
 
 pub use error::{WritError, WritResult};
 pub use repo::Repository;

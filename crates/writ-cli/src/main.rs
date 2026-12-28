@@ -2095,6 +2095,32 @@ fn main() {
 // Shared CLI helpers
 // ---------------------------------------------------------------------------
 
+/// Findings 301, 302: the Worktrees block of `writ status`, one line per git
+/// worktree: its id, directory, branch, sealed path count and fold state.
+/// Absent when there are none.
+fn print_worktrees_block(worktrees: &[writ_core::worktree_status::WorktreeStatus]) {
+    if worktrees.is_empty() {
+        return;
+    }
+    println!();
+    println!(
+        "{}",
+        "── Worktrees ───────────────────────────────────────".dimmed()
+    );
+    for w in worktrees {
+        let n = w.sealed_paths;
+        println!(
+            "  {}  {}  branch {}  {} sealed path{}  {}",
+            w.id,
+            w.path,
+            w.branch.as_deref().unwrap_or("(detached)"),
+            n,
+            if n == 1 { "" } else { "s" },
+            w.state_text()
+        );
+    }
+}
+
 /// Findings 267, 268: the directory every command runs from. `writ init`
 /// inside a linked git worktree is refused here, before anything is
 /// written. Every other command except init and uninit runs from the
@@ -4931,6 +4957,8 @@ fn cmd_status(
     let mut status = repo.status()?;
     // Finding 90: doctor rides along when it is not clean.
     status.doctor = writ_core::doctor::notice(&repo);
+    // Findings 301, 302: git worktrees, in their own list.
+    status.worktrees = writ_core::worktree_status::worktree_statuses(&repo);
 
     // Machine-readable output (W.3).
     match format {
@@ -5181,9 +5209,21 @@ fn cmd_status(
         );
     }
 
-    // WV.7: Tasks section — specs with associated workspaces.
+    // Findings 301, 302: git worktrees in their own block, never as
+    // workspaces and never with converge-all advice.
+    print_worktrees_block(&status.worktrees);
+
+    // WV.7: Tasks section — specs with associated workspaces. A git
+    // worktree's specs are in the Worktrees block instead.
     let all_specs = repo.list_specs()?;
-    let task_specs: Vec<_> = all_specs.iter().filter(|s| s.workspace.is_some()).collect();
+    let is_worktree_ws = |name: &str| {
+        writ_core::workspace::WorkspaceConfig::load(repo.writ_dir(), name)
+            .is_some_and(|c| c.is_git_worktree())
+    };
+    let task_specs: Vec<_> = all_specs
+        .iter()
+        .filter(|s| s.workspace.as_deref().is_some_and(|w| !is_worktree_ws(w)))
+        .collect();
 
     if !task_specs.is_empty() {
         println!();
@@ -5228,8 +5268,13 @@ fn cmd_status(
         }
     }
 
-    // Workspace overview (WS.18): show when multiple workspaces exist.
-    let workspaces = repo.list_workspaces()?;
+    // Workspace overview (WS.18): show when multiple workspaces exist. A
+    // git worktree's state is not a workspace here (finding 301).
+    let workspaces: Vec<_> = repo
+        .list_workspaces()?
+        .into_iter()
+        .filter(|w| !is_worktree_ws(&w.name))
+        .collect();
     if workspaces.len() > 1 {
         println!();
         println!(

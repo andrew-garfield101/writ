@@ -46,6 +46,93 @@ pub struct FoldInput {
     /// Per path, per spec: lines a seal removed while its recorded base
     /// held them (never a converge seal), which the merge may drop.
     pub excused: BTreeMap<String, HashMap<String, HashMap<String, usize>>>,
+    /// Slice 3: resolve regions of the one class ([`resolve_both_inserted`])
+    /// instead of skipping (`[worktree] resolve`, default true in finish).
+    pub resolve: bool,
+    /// Per path: main's lines go first in a resolved region (main's change
+    /// is the older seal). A missing path reads as true.
+    pub left_first: BTreeMap<String, bool>,
+    /// Per path: (main's seal that last changed it, the worktree's seal
+    /// that last recorded it), for the resolution note.
+    pub path_seals: BTreeMap<String, (Option<String>, Option<String>)>,
+}
+
+/// Slice 3: one region where main and the worktree both inserted different
+/// lines at the same point, resolved by keeping both.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoldResolution {
+    pub path: String,
+    /// The base line both insertions follow (1-based; 0 is the top of the
+    /// file).
+    pub after_line: usize,
+    /// Main's lines first (main's change is the older seal).
+    pub left_first: bool,
+    pub left_seal: Option<String>,
+    pub right_seal: Option<String>,
+}
+
+/// The one class finish resolves (0.4.8).
+pub const RESOLVE_CLASS: &str = "both-inserted";
+/// How it resolves it.
+pub const RESOLVE_METHOD: &str = "both kept, in seal order";
+/// Its confidence, and the least a resolution needs (as designed).
+pub const RESOLVE_CONFIDENCE: f64 = 0.9;
+pub const RESOLVE_THRESHOLD: f64 = 0.85;
+
+impl FoldResolution {
+    /// "a.txt after line 5: both kept, main's lines first (main seal X,
+    /// wt-x seal Y)".
+    pub fn note(&self, worktree: &str) -> String {
+        let first = if self.left_first {
+            "main's lines first".to_string()
+        } else {
+            format!("{worktree}'s lines first")
+        };
+        let mut seals: Vec<String> = Vec::new();
+        if let Some(s) = &self.left_seal {
+            seals.push(format!("main seal {}", short12(s)));
+        }
+        if let Some(s) = &self.right_seal {
+            seals.push(format!("{worktree} seal {}", short12(s)));
+        }
+        let seals = if seals.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", seals.join(", "))
+        };
+        let at = match self.after_line {
+            0 => "at the top".to_string(),
+            n => format!("after line {n}"),
+        };
+        format!("{} {at}: both kept, {first}{seals}", self.path)
+    }
+
+    /// A record read back from a converge seal (a finish that failed after
+    /// folding, finding 299); `None` for a record of another shape.
+    pub fn from_json(v: &serde_json::Value) -> Option<Self> {
+        let s = |k: &str| v.get(k).and_then(|x| x.as_str()).map(str::to_string);
+        Some(Self {
+            path: s("path")?,
+            after_line: v.get("after_line")?.as_u64()? as usize,
+            left_first: v.get("left_first")?.as_bool()?,
+            left_seal: s("left_seal"),
+            right_seal: s("right_seal"),
+        })
+    }
+
+    /// The record in the converge seal's signed `converged_from.resolutions`.
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "path": self.path,
+            "after_line": self.after_line,
+            "class": RESOLVE_CLASS,
+            "method": RESOLVE_METHOD,
+            "confidence": RESOLVE_CONFIDENCE,
+            "left_first": self.left_first,
+            "left_seal": self.left_seal,
+            "right_seal": self.right_seal,
+        })
+    }
 }
 
 /// Why a worktree was not folded.
@@ -71,6 +158,10 @@ pub enum SkipReason {
     /// A spec of the worktree is claimed by a live holder (finding 275's
     /// rule: its recorded pid is running).
     LiveClaim { spec: String, holder: String },
+    /// Slice 3: hooks.log shows an agent still running in the worktree (a
+    /// tool record there with no Stop, SubagentStop or SessionEnd after it,
+    /// inside the stale bound).
+    LiveAgent { agent: String },
 }
 
 /// A worktree left out of this finish, and why.
@@ -157,6 +248,9 @@ impl Skip {
             SkipReason::LiveClaim { spec, holder } => format!(
                 "{who} is live: spec '{spec}' is claimed by '{holder}', which is still running; finish again after it stops"
             ),
+            SkipReason::LiveAgent { agent } => format!(
+                "{who} is live: agent {agent} is still running; finish again after it stops"
+            ),
         }
     }
 
@@ -170,6 +264,7 @@ impl Skip {
             SkipReason::NotThisWorktree { .. } => "not a worktree of this checkout",
             SkipReason::NoBase => "no base",
             SkipReason::LiveClaim { .. } => "live claim",
+            SkipReason::LiveAgent { .. } => "live agent",
         }
     }
 }
@@ -196,6 +291,8 @@ pub struct PreFold<'a> {
     /// `(spec, holder)` when a spec of the worktree is claimed by a live
     /// holder.
     pub live_claim: Option<(&'a str, &'a str)>,
+    /// An agent hooks.log shows still running in the worktree (slice 3).
+    pub live_agent: Option<&'a str>,
     /// Paths in the worktree with changes no seal recorded.
     pub unsealed: &'a [String],
     /// The base commit can be read.
@@ -219,6 +316,14 @@ pub fn skip_before_fold(worktree: &str, facts: PreFold<'_>) -> Option<Skip> {
         return Some(skip(
             SkipReason::NotThisWorktree {
                 path: path.to_string(),
+            },
+            Vec::new(),
+        ));
+    }
+    if let Some(agent) = facts.live_agent {
+        return Some(skip(
+            SkipReason::LiveAgent {
+                agent: agent.to_string(),
             },
             Vec::new(),
         ));
@@ -277,10 +382,219 @@ fn merge_path(p: &FoldPath) -> Result<Option<String>, Vec<(usize, usize)>> {
     }
 }
 
+/// Slice 3: the agents `hooks.log` shows still running in checkout
+/// `root`, from its lines (oldest first) as of `now`. Only records inside
+/// the hook's stale bound count. Records are keyed by `agent_id`, else by
+/// `session`; a key is live in `root` when its newest record naming `root`
+/// is not followed by a Stop, SubagentStop or SessionEnd of the same key.
+/// `None` when no record inside the bound names `root`: the log says
+/// nothing, and the claim rule decides.
+pub fn live_agents_in_log<'a>(
+    lines: impl IntoIterator<Item = &'a str>,
+    root: &std::path::Path,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Option<Vec<String>> {
+    let cutoff = now - chrono::Duration::seconds(crate::auto_seal::WINDOW_STALE_SECS);
+    let want = canonical(root);
+    let mut seen_root = false;
+    // key -> (label, active in root after the last end)
+    let mut keys: BTreeMap<String, (String, bool)> = BTreeMap::new();
+    for line in lines {
+        // Most lines are not start records, or are start records from the
+        // main checkout that neither name a root nor end a key: skip them
+        // without parsing (the bound holds about 1 MB on a busy repo).
+        if !line.contains(r#""outcome":"start""#)
+            || !(line.contains(r#""root":"#)
+                || line.contains(r#"Stop""#)
+                || line.contains(r#"essionEnd""#))
+        {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        if v.get("outcome").and_then(|o| o.as_str()) != Some("start") {
+            continue;
+        }
+        let Some(ts) = v
+            .get("ts")
+            .and_then(|t| t.as_str())
+            .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+        else {
+            continue;
+        };
+        if ts.with_timezone(&chrono::Utc) < cutoff {
+            continue;
+        }
+        let s = |k: &str| {
+            v.get(k)
+                .and_then(|x| x.as_str())
+                .map(str::trim)
+                .filter(|x| !x.is_empty())
+                .map(str::to_string)
+        };
+        let key = match (s("agent_id"), s("session")) {
+            (Some(a), _) => format!("agent:{a}"),
+            (None, Some(sess)) => format!("session:{sess}"),
+            (None, None) => continue,
+        };
+        let event = s("event").unwrap_or_default();
+        if matches!(
+            event.as_str(),
+            "Stop" | "SubagentStop" | "SessionEnd" | "sessionEnd"
+        ) {
+            if let Some(k) = keys.get_mut(&key) {
+                k.1 = false;
+            }
+            continue;
+        }
+        let here = s("root").is_some_and(|r| canonical(std::path::Path::new(&r)) == want);
+        if !here {
+            continue;
+        }
+        seen_root = true;
+        let label = match (s("agent_type"), s("agent_id"), s("session")) {
+            (Some(ty), Some(id), _) => format!("{ty} ({id})"),
+            (None, Some(id), _) => id,
+            (_, None, Some(sess)) => format!("session {}", &sess[..sess.len().min(8)]),
+            _ => key.clone(),
+        };
+        keys.insert(key, (label, true));
+    }
+    seen_root.then(|| {
+        keys.into_values()
+            .filter(|(_, live)| *live)
+            .map(|(l, _)| l)
+            .collect()
+    })
+}
+
+fn canonical(p: &std::path::Path) -> std::path::PathBuf {
+    p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
+}
+
+/// Bytes read from the end of `hooks.log` per step when looking for live
+/// agents; the read stops once a step starts before the stale bound.
+const LIVE_TAIL_STEP: u64 = 256 * 1024;
+
+/// [`live_agents_in_log`] over the store's `hooks.log`, reading backward
+/// from its end only as far as the stale bound reaches.
+pub fn live_agents(writ_dir: &std::path::Path, root: &std::path::Path) -> Option<Vec<String>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let now = chrono::Utc::now();
+    let cutoff = now - chrono::Duration::seconds(crate::auto_seal::WINDOW_STALE_SECS);
+    let mut f = std::fs::File::open(writ_dir.join(crate::auto_seal::HOOKS_LOG)).ok()?;
+    let len = f.metadata().ok()?.len();
+    let mut start = len;
+    let mut buf: Vec<u8> = Vec::new();
+    loop {
+        let from = start.saturating_sub(LIVE_TAIL_STEP);
+        let mut chunk = vec![0u8; (start - from) as usize];
+        f.seek(SeekFrom::Start(from)).ok()?;
+        f.read_exact(&mut chunk).ok()?;
+        chunk.extend_from_slice(&buf);
+        buf = chunk;
+        start = from;
+        if start == 0 {
+            break;
+        }
+        // The first whole line of what we hold: stop when it is older
+        // than the bound (every record before it is older still).
+        let first = buf
+            .iter()
+            .position(|b| *b == b'\n')
+            .map(|i| &buf[i + 1..])
+            .and_then(|rest| rest.split(|b| *b == b'\n').next())
+            .and_then(|l| serde_json::from_slice::<serde_json::Value>(l).ok())
+            .and_then(|v| {
+                v.get("ts")
+                    .and_then(|t| t.as_str())
+                    .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+            });
+        if first.is_some_and(|ts| ts.with_timezone(&chrono::Utc) < cutoff) {
+            break;
+        }
+    }
+    let text = String::from_utf8_lossy(&buf);
+    let mut lines = text.lines();
+    if start > 0 {
+        lines.next(); // a partial line
+    }
+    live_agents_in_log(lines, root, now)
+}
+
+/// Slice 3: resolve a conflicting path when every conflict region is the
+/// one class: both sides inserted lines at the same point, the two
+/// insertions share no line, neither is an import block, and (for lines
+/// both appended at the end) both kept the base's last line, so it is not a
+/// replacement in disguise. Both are kept, main's first when `left_first`.
+/// `None`: some region is outside the class, so the worktree skips.
+pub fn resolve_both_inserted(p: &FoldPath, left_first: bool) -> Option<(String, Vec<usize>)> {
+    let (Some(l), Some(r)) = (&p.left, &p.right) else {
+        return None;
+    };
+    let b = p.base.as_deref().unwrap_or("");
+    let FileMergeResult::Conflict(regions) = three_way_merge(b, l, r) else {
+        return None;
+    };
+    let base_lines: Vec<&str> = b.lines().collect();
+    let total = base_lines.len();
+    let kept_last = |side: &str, tail: &[String]| {
+        let lines: Vec<&str> = side.lines().collect();
+        lines.len() > tail.len()
+            && lines[lines.len() - tail.len()..]
+                .iter()
+                .zip(tail)
+                .all(|(a, b)| *a == b.as_str())
+            && Some(&lines[lines.len() - tail.len() - 1]) == base_lines.last()
+    };
+    let mut res = Vec::new();
+    let mut at = Vec::new();
+    for g in &regions {
+        let shared = g.left_lines.iter().any(|x| g.right_lines.contains(x));
+        let in_class = g.base_lines.is_empty()
+            && !g.left_lines.is_empty()
+            && !g.right_lines.is_empty()
+            && !shared
+            && !super::is_import_region(&g.left_lines)
+            && !super::is_import_region(&g.right_lines)
+            && (g.base_start <= total
+                || total == 0
+                || (kept_last(l, &g.left_lines) && kept_last(r, &g.right_lines)));
+        // The class's confidence (0.9) clears the threshold (0.85); every
+        // other class is out.
+        if !in_class {
+            return None;
+        }
+        let (first, second) = if left_first {
+            (&g.left_lines, &g.right_lines)
+        } else {
+            (&g.right_lines, &g.left_lines)
+        };
+        res.push(super::RegionResolution {
+            lines: first.iter().chain(second.iter()).cloned().collect(),
+            class: super::ConflictClass::BothInserted,
+            method: RESOLVE_METHOD.to_string(),
+            confidence: RESOLVE_CONFIDENCE,
+        });
+        at.push(g.base_start.saturating_sub(1));
+    }
+    // The fold's survival check then confirms both sides' lines are in it.
+    let content = super::rebuild_with_resolutions(b, l, r, &regions, &res);
+    Some((content, at))
+}
+
 /// Fold one worktree (slice 1: no region resolution, no escalation).
 pub fn fold_worktree(input: &FoldInput) -> FoldOutcome {
+    fold_worktree_with(input).0
+}
+
+/// [`fold_worktree`] and the regions it resolved (slice 3; empty unless
+/// `input.resolve` and the outcome is [`FoldOutcome::Folded`]).
+pub fn fold_worktree_with(input: &FoldInput) -> (FoldOutcome, Vec<FoldResolution>) {
     let mut files = BTreeMap::new();
     let mut conflicts = Vec::new();
+    let mut resolved: Vec<FoldResolution> = Vec::new();
     for (path, p) in &input.paths {
         match merge_path(p) {
             Ok(m) => {
@@ -288,9 +602,42 @@ pub fn fold_worktree(input: &FoldInput) -> FoldOutcome {
                     files.insert(path.clone(), m);
                 }
             }
-            Err(ranges) => conflicts.push((path.clone(), ranges)),
+            Err(ranges) => {
+                let left_first = input.left_first.get(path).copied().unwrap_or(true);
+                match input
+                    .resolve
+                    .then(|| resolve_both_inserted(p, left_first))
+                    .flatten()
+                {
+                    Some((content, lines)) => {
+                        let (ls, rs) = input.path_seals.get(path).cloned().unwrap_or_default();
+                        resolved.extend(lines.into_iter().map(|after_line| FoldResolution {
+                            path: path.clone(),
+                            after_line,
+                            left_first,
+                            left_seal: ls.clone(),
+                            right_seal: rs.clone(),
+                        }));
+                        files.insert(path.clone(), Some(content));
+                    }
+                    None => conflicts.push((path.clone(), ranges)),
+                }
+            }
         }
     }
+    let outcome = fold_checked(input, files, conflicts);
+    if !matches!(outcome, FoldOutcome::Folded { .. }) {
+        resolved.clear();
+    }
+    (outcome, resolved)
+}
+
+/// The conflict and survival checks over a fold's merged files.
+fn fold_checked(
+    input: &FoldInput,
+    files: BTreeMap<String, Option<String>>,
+    conflicts: Vec<(String, Vec<(usize, usize)>)>,
+) -> FoldOutcome {
     if !conflicts.is_empty() {
         return FoldOutcome::Skipped(Skip {
             worktree: input.worktree.clone(),
@@ -412,6 +759,8 @@ pub struct WorktreeFoldPlan {
     /// The worktree's directory relative to the main checkout.
     pub dir: String,
     pub outcome: FoldOutcome,
+    /// Slice 3: the regions the fold resolved (only when folded).
+    pub resolutions: Vec<FoldResolution>,
 }
 
 impl WorktreeFoldPlan {
@@ -677,6 +1026,7 @@ pub fn plan_worktree_fold_over(
         path_gone: false,
         dir: display_relative(repo.root(), std::path::Path::new(&cfg.path)),
         outcome: FoldOutcome::Unchanged,
+        resolutions: Vec::new(),
     };
 
     // Facts before any merge.
@@ -692,12 +1042,22 @@ pub fn plan_worktree_fold_over(
     plan.path_gone = !wt_root.exists();
     let not_this =
         !plan.path_gone && !crate::locate::worktree_at(&wt_root).is_some_and(|w| same_main(&w));
+    // Slice 3: an agent hooks.log shows still running in the worktree. A
+    // removed directory has no one writing in it. When the log names the
+    // worktree, it decides; the claim rule below is the fallback.
+    let log_live = if plan.path_gone {
+        None
+    } else {
+        live_agents(repo.writ_dir(), &wt_root)
+    };
+    let live_agent = log_live.as_ref().and_then(|v| v.first().cloned());
     let mut live: Option<(String, String)> = None;
     // A live claim is an open spec there whose holder is running (finding
     // 275's rule). A done spec's claim says nothing: the holder (often the
     // whole Claude Code session) outlives the work it finished.
     for s in here
         .iter()
+        .filter(|_| log_live.is_none())
         .filter(|s| s.status != crate::spec::SpecStatus::Complete)
     {
         let Some(holder) = s.claimed_by.as_deref() else {
@@ -738,6 +1098,7 @@ pub fn plan_worktree_fold_over(
     let facts = PreFold {
         not_this_worktree: not_this.then_some(cfg.path.as_str()),
         live_claim: live.as_ref().map(|(s, h)| (s.as_str(), h.as_str())),
+        live_agent: live_agent.as_deref(),
         unsealed: &unsealed,
         base_readable: base.is_some(),
     };
@@ -753,10 +1114,13 @@ pub fn plan_worktree_fold_over(
     // Right: each path's version at the newest fold seal that recorded it;
     // sides: each fold spec's own last version of the path.
     let mut right: BTreeMap<String, Option<String>> = BTreeMap::new();
+    // Slice 3: the fold seal that last recorded each path, and its time.
+    let mut right_by: BTreeMap<String, (String, chrono::DateTime<chrono::Utc>)> = BTreeMap::new();
     let mut spec_sides: BTreeMap<String, BTreeMap<String, Option<String>>> = BTreeMap::new();
     for seal in &fold_seals {
         for c in &seal.changes {
             right.insert(c.path.clone(), c.new_hash.clone());
+            right_by.insert(c.path.clone(), (seal.id.clone(), seal.timestamp));
             if let Some(sp) = &seal.spec_id {
                 spec_sides
                     .entry(c.path.clone())
@@ -790,6 +1154,7 @@ pub fn plan_worktree_fold_over(
         worktree: plan.worktree.clone(),
         left_seal: plan.left_seal.clone(),
         right_seal: plan.right_seal.clone(),
+        resolve: crate::config::worktree_resolve(repo.writ_dir()),
         ..Default::default()
     };
     for (path, r) in &right {
@@ -836,6 +1201,24 @@ pub fn plan_worktree_fold_over(
         input
             .excused
             .insert(path.clone(), excused_by_seals(&changes, &specs_here));
+        // Slice 3: in a resolved region the older seal's lines go first;
+        // main's change with no seal of its own (committed history) is older.
+        if input.resolve {
+            let main_seal = main_seal_changing(repo, std::slice::from_ref(path));
+            let main_at = main_seal
+                .as_deref()
+                .and_then(|id| repo.load_seal(id).ok())
+                .map(|s| s.timestamp);
+            let wt = right_by.get(path);
+            let left_first = match (main_at, wt) {
+                (Some(m), Some((_, w))) => m <= *w,
+                _ => true,
+            };
+            input.left_first.insert(path.clone(), left_first);
+            input
+                .path_seals
+                .insert(path.clone(), (main_seal, wt.map(|(id, _)| id.clone())));
+        }
         input.paths.insert(
             path.clone(),
             FoldPath {
@@ -845,7 +1228,9 @@ pub fn plan_worktree_fold_over(
             },
         );
     }
-    plan.outcome = fold_worktree(&input);
+    let (outcome, resolutions) = fold_worktree_with(&input);
+    plan.outcome = outcome;
+    plan.resolutions = resolutions;
     if let FoldOutcome::Skipped(skip) = &mut plan.outcome {
         skip.dir = Some(plan.dir.clone());
         if matches!(skip.reason, SkipReason::Conflict { .. }) {
@@ -900,7 +1285,11 @@ pub fn apply_worktree_fold(
         base_commit: base.clone(),
         right_seal: right.clone(),
         left_seal: plan.left_seal.clone(),
-        resolutions: Vec::new(),
+        resolutions: plan
+            .resolutions
+            .iter()
+            .map(FoldResolution::to_json)
+            .collect(),
     }));
     let paths: Vec<String> = files.keys().cloned().collect();
     let sealed = repo.seal_paths(
@@ -1039,6 +1428,7 @@ mod tests {
             paths: map,
             sides,
             excused: BTreeMap::new(),
+            ..Default::default()
         }
     }
 
@@ -1540,5 +1930,236 @@ mod tests {
             matches!(fold_worktree(&inp), FoldOutcome::Folded { .. }),
             "positive"
         );
+    }
+
+    /// L1 to L5 (core): which agents hooks.log shows running in a worktree.
+    #[test]
+    fn l_live_agents_from_hook_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let wt = dir.path().join("wt");
+        std::fs::create_dir_all(&wt).unwrap();
+        let main = dir.path().join("main");
+        std::fs::create_dir_all(&main).unwrap();
+        let now = chrono::Utc::now();
+        let at = |mins: i64| (now - chrono::Duration::minutes(mins)).to_rfc3339();
+        let rec = |event: &str, agent: Option<&str>, root: Option<&std::path::Path>, mins: i64| {
+            let mut v = serde_json::json!({"event": event, "outcome": "start",
+                "session": "sess-1", "agent_id": agent, "agent_type": "haris",
+                "ts": at(mins)});
+            if let Some(r) = root {
+                v["root"] = serde_json::json!(r.display().to_string());
+            }
+            v.to_string()
+        };
+        let run = |lines: &[String]| live_agents_in_log(lines.iter().map(String::as_str), &wt, now);
+        // L4: nothing names the worktree; main records never count (L5).
+        assert_eq!(run(&[rec("PostToolUse", Some("a1"), None, 1)]), None);
+        assert_eq!(run(&[rec("PostToolUse", Some("a1"), Some(&main), 1)]), None);
+        // L1: a tool record there and no stop: live, named.
+        let l1 = vec![
+            rec("SubagentStart", Some("a1"), Some(&wt), 3),
+            rec("PostToolUse", Some("a1"), Some(&wt), 2),
+        ];
+        assert_eq!(run(&l1), Some(vec!["haris (a1)".to_string()]));
+        // L2: its SubagentStop after: not live, but the log still decides.
+        let mut l2 = l1.clone();
+        l2.push(rec("SubagentStop", Some("a1"), None, 1));
+        assert_eq!(run(&l2), Some(vec![]));
+        // A later record there makes it live again.
+        l2.push(rec("PreToolUse", Some("a1"), Some(&wt), 0));
+        assert_eq!(run(&l2), Some(vec!["haris (a1)".to_string()]));
+        // Another agent's stop ends nothing.
+        let mut other = l1.clone();
+        other.push(rec("SubagentStop", Some("b2"), None, 1));
+        assert_eq!(run(&other).map(|v| v.len()), Some(1));
+        // L3: records older than the stale bound say nothing.
+        let old = vec![rec("PostToolUse", Some("a1"), Some(&wt), 31)];
+        assert_eq!(run(&old), None);
+        // A top level session in the worktree: keyed by session, ended by Stop.
+        let top = vec![
+            rec("UserPromptSubmit", None, Some(&wt), 2),
+            rec("PostToolUse", None, Some(&wt), 1),
+        ];
+        assert_eq!(run(&top), Some(vec!["session sess-1".to_string()]));
+        let mut stopped = top.clone();
+        stopped.push(rec("Stop", None, None, 0));
+        assert_eq!(run(&stopped), Some(vec![]));
+        // Garbage lines are skipped.
+        let mut junk = l1.clone();
+        junk.insert(0, "not json".into());
+        assert_eq!(run(&junk).map(|v| v.len()), Some(1));
+    }
+
+    /// The backward reader finds a live record at the end of a log larger
+    /// than one read step, and stops early on old records.
+    #[test]
+    fn l_live_agents_reads_the_tail_of_a_large_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let wt = dir.path().join("wt");
+        std::fs::create_dir_all(&wt).unwrap();
+        let writ = dir.path().join(".writ");
+        std::fs::create_dir_all(&writ).unwrap();
+        let old = (chrono::Utc::now() - chrono::Duration::hours(2)).to_rfc3339();
+        let mut text = String::new();
+        let filler = serde_json::json!({"event": "PostToolUse", "outcome": "start",
+            "agent_id": "a1", "root": wt.display().to_string(), "ts": old})
+        .to_string();
+        while text.len() < 3 * LIVE_TAIL_STEP as usize {
+            text.push_str(&filler);
+            text.push('\n');
+        }
+        std::fs::write(writ.join("hooks.log"), &text).unwrap();
+        assert_eq!(live_agents(&writ, &wt), None, "old records only");
+        let fresh = serde_json::json!({"event": "PostToolUse", "outcome": "start",
+            "agent_id": "a9", "root": wt.display().to_string(),
+            "ts": chrono::Utc::now().to_rfc3339()});
+        text.push_str(&fresh.to_string());
+        text.push('\n');
+        std::fs::write(writ.join("hooks.log"), &text).unwrap();
+        assert_eq!(live_agents(&writ, &wt), Some(vec!["a9".to_string()]));
+        assert_eq!(live_agents(&dir.path().join("none"), &wt), None);
+    }
+
+    #[test]
+    fn l_live_agent_skip_line() {
+        let s = skip_before_fold(
+            "wt-a",
+            PreFold {
+                live_agent: Some("haris (a1)"),
+                live_claim: Some(("s1", "x")),
+                base_readable: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(s.word(), "live agent");
+        assert_eq!(
+            s.line(),
+            "worktree wt-a is live: agent haris (a1) is still running; finish again after it stops"
+        );
+    }
+
+    fn fp(base: &str, left: &str, right: &str) -> FoldPath {
+        FoldPath {
+            base: Some(base.to_string()),
+            left: Some(left.to_string()),
+            right: Some(right.to_string()),
+        }
+    }
+
+    fn resolving(p: FoldPath, left_first: bool) -> (FoldOutcome, Vec<FoldResolution>) {
+        let mut inp = input(vec![("f.txt", p)]);
+        inp.resolve = true;
+        inp.left_first.insert("f.txt".into(), left_first);
+        inp.path_seals.insert(
+            "f.txt".into(),
+            (
+                Some("1111111111119999".into()),
+                Some("aaaaaaaaaaaa9999".into()),
+            ),
+        );
+        fold_worktree_with(&inp)
+    }
+
+    /// R1 (core): both inserted different lines after the same base line:
+    /// both kept, the older seal's first, one resolution recorded.
+    #[test]
+    fn r1_both_inserted_lines_are_kept_in_seal_order() {
+        let base = lines(10);
+        let left = base.replace("line 5\n", "line 5\nmain a\nmain b\n");
+        let right = base.replace("line 5\n", "line 5\nwt a\n");
+        let (out, res) = resolving(fp(&base, &left, &right), true);
+        let FoldOutcome::Folded { files } = out else {
+            panic!("{out:?}")
+        };
+        let want = base.replace("line 5\n", "line 5\nmain a\nmain b\nwt a\n");
+        assert_eq!(files["f.txt"].as_deref(), Some(want.as_str()));
+        assert_eq!(res.len(), 1);
+        assert_eq!(
+            res[0].note("wt-a"),
+            "f.txt after line 5: both kept, main's lines first (main seal 111111111111, wt-a seal aaaaaaaaaaaa)"
+        );
+        let j = res[0].to_json();
+        assert_eq!(j["class"], "both-inserted");
+        assert_eq!(j["confidence"], 0.9);
+        // The worktree's change older: its lines first.
+        let (out, res) = resolving(fp(&base, &left, &right), false);
+        let FoldOutcome::Folded { files } = out else {
+            panic!("{out:?}")
+        };
+        let want = base.replace("line 5\n", "line 5\nwt a\nmain a\nmain b\n");
+        assert_eq!(files["f.txt"].as_deref(), Some(want.as_str()));
+        assert!(res[0].note("wt-a").contains("wt-a's lines first"));
+    }
+
+    /// Lines both appended at the end are the class when both kept the
+    /// base's last line; a different change to the last line is not.
+    #[test]
+    fn r1_both_appended_at_the_end_resolve_but_a_replaced_last_line_does_not() {
+        let base = lines(4);
+        let left = format!("{base}main tail\n");
+        let right = format!("{base}wt tail\n");
+        let (out, res) = resolving(fp(&base, &left, &right), true);
+        let FoldOutcome::Folded { files } = out else {
+            panic!("{out:?}")
+        };
+        assert_eq!(
+            files["f.txt"].as_deref(),
+            Some(format!("{base}main tail\nwt tail\n").as_str())
+        );
+        assert_eq!(res.len(), 1);
+        let left = base.replace("line 4\n", "main 4\n");
+        let right = base.replace("line 4\n", "wt 4\n");
+        let (out, res) = resolving(fp(&base, &left, &right), true);
+        assert!(matches!(out, FoldOutcome::Skipped(_)), "{out:?}");
+        assert!(res.is_empty());
+    }
+
+    /// R2, R7 (core): replace against replace, import blocks, insertions
+    /// sharing a line, and resolve off all skip with the conflict.
+    #[test]
+    fn r2_r7_every_other_shape_skips_as_a_conflict() {
+        let base = lines(10);
+        let skipped = |p: FoldPath, resolve: bool| {
+            let mut inp = input(vec![("f.txt", p)]);
+            inp.resolve = resolve;
+            let (out, res) = fold_worktree_with(&inp);
+            assert!(res.is_empty());
+            match out {
+                FoldOutcome::Skipped(s) => matches!(s.reason, SkipReason::Conflict { .. }),
+                _ => false,
+            }
+        };
+        // Replace against replace.
+        let l = base.replace("line 5\n", "main 5\n");
+        let r = base.replace("line 5\n", "wt 5\n");
+        assert!(skipped(fp(&base, &l, &r), true), "replace");
+        // Import blocks (import accumulation stays out in 0.4.8).
+        let l = base.replace("line 5\n", "line 5\nimport os\n");
+        let r = base.replace("line 5\n", "line 5\nimport sys\n");
+        assert!(skipped(fp(&base, &l, &r), true), "imports");
+        // Insertions sharing a line (superset or overlap).
+        let l = base.replace("line 5\n", "line 5\nshared\nmain\n");
+        let r = base.replace("line 5\n", "line 5\nshared\n");
+        let sh = fp(&base, &l, &r);
+        let mut inp = input(vec![("f.txt", sh.clone())]);
+        inp.resolve = true;
+        assert!(
+            resolve_both_inserted(&sh, true).is_none(),
+            "{:?}",
+            fold_worktree_with(&inp)
+        );
+        // R6 (core): resolve off.
+        let l = base.replace("line 5\n", "line 5\nmain a\n");
+        let r = base.replace("line 5\n", "line 5\nwt a\n");
+        assert!(skipped(fp(&base, &l, &r), false), "resolve off");
+        // One region in the class and one outside: the whole worktree skips.
+        let l = base
+            .replace("line 2\n", "line 2\nmain a\n")
+            .replace("line 8\n", "main 8\n");
+        let r = base
+            .replace("line 2\n", "line 2\nwt a\n")
+            .replace("line 8\n", "wt 8\n");
+        assert!(skipped(fp(&base, &l, &r), true), "mixed");
     }
 }

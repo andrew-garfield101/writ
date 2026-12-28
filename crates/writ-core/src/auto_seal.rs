@@ -215,10 +215,17 @@ pub fn run(cwd: &Path, stdin: &str) -> HookOutcome {
     // Ruling 213: a start record before any work, so a hook Claude Code
     // kills at its timeout leaves a start with no outcome (same pid).
     // The identity is the host's, unresolved: resolving it is work.
-    log.write(json!({"event": event, "outcome": "start",
+    let mut start = json!({"event": event, "outcome": "start",
         "session": input.session_id, "agent_id": input.agent_id,
         "agent_type": input.agent_type, "tool": input.tool_name,
-        "tool_use_id": input.tool_use_id}));
+        "tool_use_id": input.tool_use_id});
+    // Slice 3: a firing in a linked worktree names its checkout, so finish
+    // can tell which worktree an agent is still running in. Main checkout
+    // lines carry no root and stay as they were.
+    if crate::locate::worktree_at(&loc.root).is_some() {
+        start["root"] = json!(loc.root.display().to_string());
+    }
+    log.write(start);
     log.failure = event == POST_FAILURE_EVENT;
     let result = match event.as_str() {
         "PreToolUse" => bash_pre(&writ_dir, &input, &log).map(|_| None),
@@ -1221,7 +1228,7 @@ const BASH_DIR: &str = "agents/claudecode/bash";
 
 /// Another identity's window older than this is an interrupted call, not a
 /// live one (its Post never came and its Stop never ran).
-const WINDOW_STALE_SECS: i64 = 30 * 60;
+pub(crate) const WINDOW_STALE_SECS: i64 = 30 * 60;
 
 /// Finding 279: a backgrounded Bash call's window stays open past its
 /// PostToolUse until the identity's Stop or SessionEnd; one open this long

@@ -184,6 +184,36 @@ pub struct ProjectConfig {
     /// Store durability settings (finding 158).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub store: Option<StoreConfig>,
+
+    /// Folding git worktrees at finish (sprint 12 item 2 slice 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<WorktreeFoldConfig>,
+}
+
+/// `[worktree]` in `.writ/config.toml`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorktreeFoldConfig {
+    /// Resolve a region where main and a worktree both inserted different
+    /// lines at the same point by keeping both (the one class finish
+    /// resolves). Default true; false skips such a worktree as a conflict.
+    #[serde(default = "default_true")]
+    pub resolve: bool,
+}
+
+impl Default for WorktreeFoldConfig {
+    fn default() -> Self {
+        Self { resolve: true }
+    }
+}
+
+/// Whether finish resolves the one conflict class when folding worktrees
+/// (`[worktree] resolve`, default true; an unreadable file reads as true).
+pub fn worktree_resolve(writ_dir: &Path) -> bool {
+    fs::read_to_string(writ_dir.join("config.toml"))
+        .ok()
+        .and_then(|t| toml::from_str::<ProjectConfig>(&t).ok())
+        .and_then(|c| c.worktree)
+        .is_none_or(|w| w.resolve)
 }
 
 /// `[store]` in `.writ/config.toml`.
@@ -904,6 +934,7 @@ mod tests {
             hooks: None,
             seal: None,
             store: None,
+            worktree: None,
             project: Some(ProjectMeta {
                 name: Some("my-project".into()),
                 initialized: Some(Utc::now()),

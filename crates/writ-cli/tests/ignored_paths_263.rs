@@ -695,17 +695,36 @@ fn f263_status_never_lists_a_worktree_or_ignored_path_as_pending() {
             p.write(WT_NEW, "new in worktree\n");
             p.write(WT_APP, "one\ntwo\nthree\nfour\n");
         }
-        let prefix = match shape {
-            Shape::Ignored(_) => "notes/",
-            _ => ".claude/worktrees",
-        };
-        let json = p.status_json().to_string();
-        f.check(!json.contains(prefix), || {
-            format!("263 {shape:?}: status json lists nothing under {prefix}: {json}")
-        });
+        let v = p.status_json();
+        let json = v.to_string();
         let human = p.ok(None, &["status", "--format", "human"]);
-        f.check(!human.contains(prefix), || {
-            format!("263 {shape:?}: status human lists nothing under {prefix}:\n{human}")
+        if let Shape::Ignored(_) = shape {
+            let prefix = "notes/";
+            f.check(!json.contains(prefix), || {
+                format!("263 {shape:?}: status json lists nothing under {prefix}: {json}")
+            });
+            f.check(!human.contains(prefix), || {
+                format!("263 {shape:?}: status human lists nothing under {prefix}:\n{human}")
+            });
+            continue;
+        }
+        // Worktree shapes: since 301/302 the Worktrees block names the
+        // worktree's directory (status_worktrees.rs covers it), so this
+        // checks the worktree's own files: none is main's pending work.
+        for file in [WT_NEW, WT_APP] {
+            f.check(!json.contains(file), || {
+                format!("263 {shape:?}: status json lists no {file}: {json}")
+            });
+            f.check(!human.contains(file), || {
+                format!("263 {shape:?}: status human lists no {file}:\n{human}")
+            });
+        }
+        let pending = v["untracked_changes"].as_array().map_or(0, |a| a.len());
+        f.check(pending == 0, || {
+            format!(
+                "263 {shape:?}: untracked_changes is empty: {}",
+                v["untracked_changes"]
+            )
         });
     }
     f.assert_none();

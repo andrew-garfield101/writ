@@ -350,6 +350,7 @@ pub fn plan_init(opts: &InitOptions) -> Result<InitPlan, Box<dyn std::error::Err
         hooks: None,
         seal: None,
         store: None,
+        worktree: None,
     };
 
     // Summary and confirmation (I.10)

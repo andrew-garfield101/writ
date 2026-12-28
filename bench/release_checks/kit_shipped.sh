@@ -12,6 +12,9 @@
 #
 # Usage: kit_shipped.sh [unused] [SCRATCH_DIR] [KIT_DIR]
 #   KIT_DIR defaults to tools/stranger_kit in this repo. WRIT_SPEC=writ-vcs==X.Y.Z.
+#   The venv's Python is the first of python3.13, 3.12, 3.11, 3.10 on PATH, else
+#   python3 when it is 3.10 or newer (writ-vcs's requires-python); with none, check 1
+#   fails with one line naming the requirement and the python3 found.
 #   WRIT_BIN=<path> skips PyPI and runs the kit on that binary instead (dev build);
 #   WRIT_BUILT_FROM=<seal> is passed to the kit's --built-from (the kit otherwise labels any
 #   binary outside a checkout's target/ a release install, finding 165).
@@ -36,7 +39,26 @@ if [ -n "${WRIT_BIN:-}" ]; then
     W="$(rc_bin "$WRIT_BIN")"; WANT="$("$W" --version)"; KIND="dev build"
     echo "binary: $W ($WANT), given by WRIT_BIN"
 else
-    python3 -m venv venv > /dev/null || { echo "venv failed" >&2; exit 2; }
+    # writ-vcs needs Python >= 3.10 (requires-python); a macOS python3 is 3.9, and
+    # pip then finds "versions: none", which read like no network (0.4.7 pass).
+    PY=""
+    for c in python3.13 python3.12 python3.11 python3.10; do
+        command -v "$c" > /dev/null && { PY="$(command -v "$c")"; break; }
+    done
+    if [ -z "$PY" ] && command -v python3 > /dev/null \
+        && python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))'; then
+        PY="$(command -v python3)"
+    fi
+    if [ -z "$PY" ]; then
+        P3="$(command -v python3 || echo none)"
+        V3="$("$P3" -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null || echo none)"
+        PIP_RC=1
+        chk "1 pip install $SPEC from PyPI puts a writ CLI in the venv" 'false'
+        echo "kit_shipped needs Python 3.10 or newer; found $V3 at $P3"
+        exit 1
+    fi
+    echo "python: $PY ($("$PY" --version 2>&1))"
+    "$PY" -m venv venv > /dev/null || { echo "venv failed" >&2; exit 2; }
     venv/bin/pip install --quiet --disable-pip-version-check --no-cache-dir "$SPEC" > pip.log 2>&1
     PIP_RC=$?
     W="$D/venv/bin/writ"; WANT="writ ${SPEC##*==}"; KIND="release install"

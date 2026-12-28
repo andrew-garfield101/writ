@@ -139,6 +139,14 @@ def doctor_both(kit: dict, out: Path, project: Path, tag: str) -> dict:
 # sha256 (first 12 hex) of shipped binaries, by channel. Add each release.
 KNOWN_RELEASES = {
     "1f5e2dc44d2d": "writ 0.4.2 (PyPI writ-vcs macOS arm64 wheel; Homebrew bottle, same bytes)",
+    # 0.4.7: the `writ` file inside each v0.4.7 GitHub release archive (the
+    # tap formula's archives, sha256 matched) and inside each PyPI wheel,
+    # which carry the same bytes per platform.
+    "94c178db599a": "writ 0.4.7 (macOS arm64: GitHub release archive, Homebrew, PyPI wheel; same bytes)",
+    "1e5edebd1cbe": "writ 0.4.7 (macOS x86_64: GitHub release archive, Homebrew, PyPI wheel; same bytes)",
+    "6d81dfaef858": "writ 0.4.7 (Linux aarch64: GitHub release archive, Homebrew, PyPI wheel; same bytes)",
+    "2961105c7116": "writ 0.4.7 (Linux x86_64: GitHub release archive, Homebrew, PyPI wheel; same bytes)",
+    "d606bfe605a3": "writ 0.4.7 (Windows x86_64: GitHub release zip, PyPI wheel; same bytes)",
 }
 
 

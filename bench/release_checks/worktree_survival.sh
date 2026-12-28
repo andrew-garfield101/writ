@@ -20,7 +20,8 @@
 #   A1 a worktree is recognised from git's common dir; no `.writ/` is created in it
 #   A2 seals record paths relative to the worktree root (a.txt, never
 #      .claude/worktrees/cc/a.txt) and name the worktree they came from
-#   A3 the main checkout's writ ignores .claude/worktrees/** (not its files)
+#   A3 the main checkout's writ ignores .claude/worktrees/** (not its files;
+#      status may still name the worktree, finding 301/302)
 #   A4 `writ finish` in the main checkout commits done specs sealed in any
 #      worktree of the same repository, from the store, so a removed worktree
 #      loses nothing
@@ -164,10 +165,22 @@ chk("4 hook edit in .claude/worktrees/cc seals b.txt (not .claude/worktrees/cc/b
 chk("5 the hook seal names its worktree (branch worktree-cc) somewhere in the seal record",
     "worktree-cc" in json.dumps(cc_seal), json.dumps(cc_seal)[:200])
 
-# 6: the main checkout does not see the nested worktree's files as its own (A3)
+# 6: the main checkout does not see the nested worktree's files as its own (A3).
+# Status may name the worktree itself (301/302 Worktrees block), so the check is
+# on its files, the shape of Bri's 266 guard: none of the worktree's own paths,
+# seen from main (.claude/worktrees/cc/<file>), is pending, and untracked_changes
+# is empty.
 rc, out = w(M, "status", "--format", "json")
-chk("6 main checkout status lists nothing under .claude/worktrees/", ".claude/worktrees/" not in out,
-    out[:200])
+try:
+    st = json.loads(out)
+except ValueError:
+    st = {}
+cc_files = [l for l in sh(CC, "git", "ls-files")[1].splitlines() if l] + ["b.txt"]
+as_main = [f".claude/worktrees/cc/{f}" for f in cc_files]
+listed = [p for p in as_main if p in out]
+chk("6 main checkout status lists none of the nested worktree's files as its own; untracked_changes is empty",
+    rc == 0 and bool(st) and not st.get("untracked_changes") and not listed,
+    f"rc={rc} untracked={st.get('untracked_changes')} listed={listed[:5]} {out[:200]!r}")
 
 # close both specs inside their worktrees, remove cc's worktree, finish in main (A4)
 w(SIB, "spec", "done", "sib", "-s", "sib done", agent="sib")

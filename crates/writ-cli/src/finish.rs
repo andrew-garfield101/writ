@@ -668,6 +668,8 @@ pub struct ConvergedWorktree {
     pub seal: String,
     pub right: String,
     pub gone: bool,
+    /// Slice 3: one note per region the fold resolved.
+    pub notes: Vec<String>,
 }
 
 /// A worktree this finish skipped.
@@ -706,12 +708,16 @@ impl WorktreeFolds {
                     .as_deref()
                     .map(|b| format!(" (branch {b})"))
                     .unwrap_or_default();
-                format!(
+                let mut s = format!(
                     "Converged worktree {}{b}: seal {}, from {}",
                     c.id,
                     &c.seal[..12.min(c.seal.len())],
                     &c.right[..12.min(c.right.len())]
-                )
+                );
+                for n in &c.notes {
+                    s.push_str(&format!("; resolved {n}"));
+                }
+                s
             })
             .collect();
         out.extend(
@@ -792,7 +798,7 @@ impl WorktreeFolds {
 pub fn fold_worktrees(repo: &mut Repository, dry_run: bool) -> CliResult<WorktreeFolds> {
     use writ_core::convergence::worktree::{
         apply_worktree_fold, fold_order, pending_converged, plan_worktree_fold_over, record_skip,
-        FoldOutcome, Overlay,
+        FoldOutcome, FoldResolution, Overlay,
     };
     let mut out = WorktreeFolds::default();
     // Finding 303: a dry run plans each worktree against main as the ones
@@ -804,6 +810,19 @@ pub fn fold_worktrees(repo: &mut Repository, dry_run: bool) -> CliResult<Worktre
         for p in pending_converged(repo, &ws) {
             out.lines
                 .push(converged_line(&p.id_dir(), &p.files, p.gone, dry_run));
+            let notes: Vec<String> = repo
+                .load_seal(&p.seal)
+                .ok()
+                .and_then(|s| s.converged_from)
+                .map(|c| {
+                    c.resolutions
+                        .iter()
+                        .filter_map(FoldResolution::from_json)
+                        .map(|r| r.note(&p.worktree))
+                        .collect()
+                })
+                .unwrap_or_default();
+            out.lines.extend(notes.iter().map(|n| note_line(n)));
             out.converged.push(ConvergedWorktree {
                 workspace: ws.clone(),
                 id: p.worktree.clone(),
@@ -811,6 +830,7 @@ pub fn fold_worktrees(repo: &mut Repository, dry_run: bool) -> CliResult<Worktre
                 seal: p.seal.clone(),
                 right: p.right_seal.clone(),
                 gone: p.gone,
+                notes,
             });
         }
         let Some(plan) = plan_worktree_fold_over(repo, &ws, &overlay)? else {
@@ -828,6 +848,12 @@ pub fn fold_worktrees(repo: &mut Repository, dry_run: bool) -> CliResult<Worktre
                 let id_dir = (plan.worktree.clone(), plan.dir.clone());
                 out.lines
                     .push(converged_line(&id_dir, &names, plan.path_gone, dry_run));
+                let notes: Vec<String> = plan
+                    .resolutions
+                    .iter()
+                    .map(|r| r.note(&plan.worktree))
+                    .collect();
+                out.lines.extend(notes.iter().map(|n| note_line(n)));
                 let seal = if dry_run {
                     overlay.extend(files.iter().map(|(p, c)| (p.clone(), c.clone())));
                     String::new()
@@ -844,6 +870,7 @@ pub fn fold_worktrees(repo: &mut Repository, dry_run: bool) -> CliResult<Worktre
                     seal,
                     right,
                     gone: plan.path_gone,
+                    notes,
                 });
             }
             FoldOutcome::Skipped(skip) => {
@@ -864,6 +891,11 @@ pub fn fold_worktrees(repo: &mut Repository, dry_run: bool) -> CliResult<Worktre
         }
     }
     Ok(out)
+}
+
+/// Slice 3: a resolved region, under its worktree's line.
+fn note_line(note: &str) -> String {
+    format!("      {} {note}", "·".dimmed())
 }
 
 /// One converged worktree's line in the "Worktrees" block (agreed wording).

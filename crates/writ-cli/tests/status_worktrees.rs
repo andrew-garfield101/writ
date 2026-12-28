@@ -291,19 +291,22 @@ fn check_line(
     };
     let count = format!("{sealed} sealed path");
     f.check(
-        l.matches(id).count() == 1
+        // Amis's rule (CC 2026-12-28): the first field is the id, and the
+        // workspace name `wt-<id>` (the 301 doubling) never appears; the
+        // directory and branch may carry the id themselves.
+        l.split_whitespace().next() == Some(id)
+            && !l.contains(&format!("wt-{id}"))
             && l.contains(dir)
             && l.contains(&format!("branch {branch}"))
             && l.contains(&count)
             && l.trim_end().ends_with(state),
-        || format!("{id}: line names {id} once, {dir}, branch {branch}, {count}, ends {state:?}: {l:?}"),
+        || format!("{id}: line starts with {id}, never wt-{id}, has {dir}, branch {branch}, {count}, ends {state:?}: {l:?}"),
     );
 }
 
 // ── The block, before any finish ───────────────────────────────────────
 
 #[test]
-#[ignore = "301/302: status lists git worktrees as workspaces wt-wt-<id> (sprint 12, Amis)"]
 fn status_lists_worktrees_in_their_own_block_ready_with_their_done_specs() {
     let p = Project::new("ready");
     let sib = p.sibling("wt-sib");
@@ -366,7 +369,6 @@ fn status_lists_worktrees_in_their_own_block_ready_with_their_done_specs() {
 }
 
 #[test]
-#[ignore = "301/302: status names worktrees wt-wt-<id> under Workspaces and advises converge-all (sprint 12, Amis)"]
 fn status_never_shows_a_worktree_as_a_workspace_or_advises_converge_all() {
     let p = Project::new("no-ws");
     let sib = p.sibling("wt-sib");
@@ -411,7 +413,6 @@ fn status_never_shows_a_worktree_as_a_workspace_or_advises_converge_all() {
 // ── After a finish ─────────────────────────────────────────────────────
 
 #[test]
-#[ignore = "302: a committed worktree still reads ready to converge (sprint 12, Amis)"]
 fn after_a_finish_a_committed_worktree_reads_committed_in_its_commit() {
     let p = Project::new("committed");
     let sib = p.sibling("wt-sib");
@@ -458,7 +459,6 @@ fn after_a_finish_a_committed_worktree_reads_committed_in_its_commit() {
 /// The last finish skipped two worktrees: one for a conflict with main, one
 /// for a live claim. Each line says why, with the record's reason word.
 #[test]
-#[ignore = "302: status has no skipped state for a worktree (sprint 12, Amis)"]
 fn a_skipped_worktree_reads_skipped_with_its_reason() {
     let p = Project::new("skipped");
     let cf = p.sibling("wt-conflict");
@@ -535,7 +535,6 @@ fn a_skipped_worktree_reads_skipped_with_its_reason() {
 }
 
 #[test]
-#[ignore = "301/302: status has no Worktrees block (sprint 12, Amis)"]
 fn a_worktree_with_nothing_sealed_reads_nothing_new() {
     let p = Project::new("nothing");
     p.sibling("wt-idle");
@@ -565,7 +564,6 @@ fn a_worktree_with_nothing_sealed_reads_nothing_new() {
 /// A removed worktree with done uncommitted specs is listed as gone until
 /// the next finish folds it; after that it is not listed.
 #[test]
-#[ignore = "302: status has no gone state for a removed worktree (sprint 12, Amis)"]
 fn a_removed_worktree_reads_gone_until_the_next_finish_folds_it() {
     let p = Project::new("gone");
     let g = p.sibling("wt-gone");
@@ -615,7 +613,6 @@ fn a_removed_worktree_reads_gone_until_the_next_finish_folds_it() {
 // ── No worktrees ───────────────────────────────────────────────────────
 
 #[test]
-#[ignore = "301/302: status json has no worktrees key (sprint 12, Amis)"]
 fn with_no_worktrees_json_carries_an_empty_array() {
     let p = Project::new("none-json");
     let v = p.json();

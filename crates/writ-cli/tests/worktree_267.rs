@@ -698,11 +698,29 @@ fn main_status_does_not_list_a_nested_worktrees_checkout_as_pending() {
     let wt = p.claude_layout();
     write(&wt.join("f.txt"), "one\ntwo\nthree\nfour in x\n");
     write(&wt.join("new.txt"), "new in x\n");
-    let json = text(&p.writ(&p.main, &["status", "--format", "json"]));
+    let out = p.writ(&p.main, &["status", "--format", "json"]);
+    let json = text(&out);
     let human = p.ok(&p.main, &["status", "--format", "human"]);
-    assert!(
-        !json.contains(".claude/worktrees") && !human.contains(".claude/worktrees"),
-        "266: main's status lists nothing under {CC_WT}\n--- json\n{json}\n--- human\n{human}"
+    // Since 301/302 the Worktrees block names the worktree's directory, so
+    // the guard checks the checkout's files, not the directory string: none
+    // of them is pending work of main (266).
+    let files = [
+        format!("{CC_WT}/f.txt"),
+        format!("{CC_WT}/new.txt"),
+        "new.txt".to_string(),
+    ];
+    for f in &files {
+        assert!(
+            !json.contains(f.as_str()) && !human.contains(f.as_str()),
+            "266: main's status lists no file of the nested checkout ({f})\n--- json\n{json}\n--- human\n{human}"
+        );
+    }
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+    let pending = v["untracked_changes"].as_array().map_or(0, |a| a.len());
+    assert_eq!(
+        pending, 0,
+        "266: main has no untracked changes from the worktree: {}",
+        v["untracked_changes"]
     );
 }
 

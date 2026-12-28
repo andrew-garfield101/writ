@@ -720,7 +720,8 @@ pub fn next_action(findings: &[DoctorFinding], specs: &[crate::spec::Spec]) -> S
 /// the next finish folds the worktree (finish removes the record), when the
 /// worktree's path is gone, or when none of its specs is done and
 /// uncommitted any more. A worktree skipped because it was live is an info
-/// line, not a finding: it clears by itself when its holder stops.
+/// line, not a finding: it clears by itself when its holder stops. So is a
+/// worktree whose path is gone with done, uncommitted specs (slice 3).
 fn check_worktree_unconverged(
     repo: &Repository,
     specs: &[crate::spec::Spec],
@@ -748,18 +749,9 @@ fn check_worktree_unconverged(
             .join("workspaces")
             .join(&ws)
             .join(crate::convergence::worktree::SKIP_RECORD);
-        let Some(rec) = std::fs::read(&rec_path)
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Rec>(&b).ok())
-        else {
-            continue;
-        };
         let Some(cfg) = crate::workspace::WorkspaceConfig::load(repo.writ_dir(), &ws) else {
             continue;
         };
-        if !std::path::Path::new(&cfg.path).exists() {
-            continue;
-        }
         let waiting: Vec<&str> = specs
             .iter()
             .filter(|s| {
@@ -772,6 +764,29 @@ fn check_worktree_unconverged(
             })
             .map(|s| s.id.as_str())
             .collect();
+        // Slice 3 (W1'): a worktree removed (its branch too, as Claude Code
+        // does) with sealed work not yet committed: an info line naming the
+        // specs, which fold from the store at the next finish.
+        if !std::path::Path::new(&cfg.path).exists() {
+            if !waiting.is_empty() {
+                info.push(format!(
+                    "worktree {} ({}) is gone; its sealed work ({}) folds from the store at the next finish",
+                    ws.strip_prefix("wt-").unwrap_or(&ws),
+                    crate::convergence::worktree::display_relative(
+                        repo.root(),
+                        std::path::Path::new(&cfg.path)
+                    ),
+                    waiting.join(", ")
+                ));
+            }
+            continue;
+        }
+        let Some(rec) = std::fs::read(&rec_path)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Rec>(&b).ok())
+        else {
+            continue;
+        };
         if waiting.is_empty() {
             continue;
         }
@@ -783,7 +798,9 @@ fn check_worktree_unconverged(
                     .to_string()
             })
             .unwrap_or(rec.skipped_at);
-        if rec.reason == "live claim" {
+        // A live worktree (claim or, slice 3, an agent hooks.log shows
+        // running) is work in progress, not a fault.
+        if rec.reason == "live claim" || rec.reason == "live agent" {
             info.push(format!("{} (finish skipped it at {when})", rec.line));
             continue;
         }

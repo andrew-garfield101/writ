@@ -57,6 +57,13 @@ impl Drop for Project {
 
 impl Project {
     fn new(tag: &str) -> Self {
+        Self::new_with(tag, true)
+    }
+
+    /// `commit_generated` false: `writ init -y` ran but its generated files
+    /// (.claude/settings.json and the rest) stay uncommitted, as init leaves
+    /// them (finding 320's fixture).
+    fn new_with(tag: &str, commit_generated: bool) -> Self {
         let nanos = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap()
@@ -87,8 +94,10 @@ impl Project {
         p.git(&p.main, &["add", "-A"]);
         p.git(&p.main, &["commit", "-q", "-m", "base"]);
         p.ok(&p.main, None, &["init", "-y"]);
-        p.git(&p.main, &["add", "-A"]);
-        p.git(&p.main, &["commit", "-q", "--no-verify", "-m", "writ init"]);
+        if commit_generated {
+            p.git(&p.main, &["add", "-A"]);
+            p.git(&p.main, &["commit", "-q", "--no-verify", "-m", "writ init"]);
+        }
         p
     }
 
@@ -608,6 +617,94 @@ fn a_worktree_with_only_open_specs_reads_waiting() {
     f.check(
         m["state"]["kind"] == "ready" && m["state"]["done_specs"] == 1,
         || format!("json wt-mix: ready wins over waiting: {m:#}"),
+    );
+    f.assert_none();
+}
+
+/// Finding 320 (Bri's 0.4.8 S1 persona run): init leaves its generated
+/// files uncommitted, a worktree made from HEAD then has no
+/// .claude/settings.json, so no hook runs there and an agent's edits are
+/// never sealed. Main's status must not read "nothing new": the worktree
+/// reads `unsealed` with its change count (a tracked file modified, an
+/// untracked file added: 2), and says no writ hook runs there.
+#[test]
+#[ignore = "finding 320: a worktree with unsealed changes and no hooks reads nothing new (0.4.8 freeze, Amis)"]
+fn a_worktree_with_unsealed_changes_and_no_hooks_reads_unsealed_with_the_reason() {
+    let p = Project::new_with("unsealed-nohook", false);
+    let wt = p.sibling("wt");
+    assert!(
+        !wt.join(".claude/settings.json").exists(),
+        "fixture: no hooks in the worktree"
+    );
+    write(
+        &wt.join("a.txt"),
+        &numbered("a", &[(4, "a 4 edited in wt")]),
+    );
+    write(&wt.join("new.txt"), "new in wt\n");
+    let human = p.human();
+    let v = p.json();
+    let mut f = Failures::default();
+    let line = worktree_block(&human)
+        .and_then(|b| line_for(&b, "wt"))
+        .unwrap_or_default();
+    let low = line.to_lowercase();
+    f.check(
+        !line.trim_end().ends_with("nothing new")
+            && low.contains("unsealed")
+            && line.contains("2 change")
+            && low.contains("hook"),
+        || format!("320: the wt line reads unsealed with 2 changes and says no hook runs there: {line:?}\n{human}"),
+    );
+    let w = item(&v, "wt").unwrap_or(Value::Null);
+    f.check(
+        w["state"]["kind"] == "unsealed" && w["state"]["changes"] == 2,
+        || format!("320: json state unsealed with changes 2: {w:#}"),
+    );
+    f.check(
+        w["state"].to_string().to_lowercase().contains("hook"),
+        || format!("320: the json state carries the no hook reason: {w:#}"),
+    );
+    f.assert_none();
+}
+
+/// Finding 320, the same with the generated files committed: the hooks are
+/// in the worktree, but a hand edit there was never sealed. It reads
+/// unsealed with its count, and no hook reason (the hooks exist).
+#[test]
+#[ignore = "finding 320: a worktree with unsealed changes reads nothing new (0.4.8 freeze, Amis)"]
+fn a_worktree_with_unsealed_changes_and_hooks_reads_unsealed_without_the_hook_reason() {
+    let p = Project::new("unsealed-hooks");
+    let wt = p.sibling("wt");
+    assert!(
+        wt.join(".claude/settings.json").exists(),
+        "fixture: hooks in the worktree"
+    );
+    write(
+        &wt.join("a.txt"),
+        &numbered("a", &[(4, "a 4 edited in wt")]),
+    );
+    write(&wt.join("new.txt"), "new in wt\n");
+    let human = p.human();
+    let v = p.json();
+    let mut f = Failures::default();
+    let line = worktree_block(&human)
+        .and_then(|b| line_for(&b, "wt"))
+        .unwrap_or_default();
+    let low = line.to_lowercase();
+    f.check(
+        low.contains("unsealed") && line.contains("2 change") && !low.contains("hook"),
+        || {
+            format!(
+                "320: the wt line reads unsealed with 2 changes, no hook reason: {line:?}\n{human}"
+            )
+        },
+    );
+    let w = item(&v, "wt").unwrap_or(Value::Null);
+    f.check(
+        w["state"]["kind"] == "unsealed"
+            && w["state"]["changes"] == 2
+            && !w["state"].to_string().to_lowercase().contains("hook"),
+        || format!("320: json state unsealed, changes 2, no hook reason: {w:#}"),
     );
     f.assert_none();
 }

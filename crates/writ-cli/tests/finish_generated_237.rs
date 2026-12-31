@@ -170,6 +170,35 @@ fn f237_init_ends_with_one_line_saying_the_generated_files_are_yours_to_commit()
     );
 }
 
+// ── 320: init warns that a worktree made before the commit has no hooks ─
+
+/// Finding 320 (0.4.8 freeze, ruling part D): init leaves the generated
+/// files uncommitted, and a git worktree made from HEAD before they are
+/// committed has no .claude/settings.json, so no writ hook runs there. Init
+/// says so. Proposed sentence (Amis's choice of place; 237 pins init's last
+/// line, so this can join that line or precede it): "A git worktree made
+/// before you commit these files runs no writ hooks."
+#[test]
+#[ignore = "finding 320: init does not warn that worktrees made before the commit run no hooks (0.4.8 freeze, Amis)"]
+fn f320_init_says_a_worktree_made_before_the_commit_runs_no_writ_hooks() {
+    let p = Project::new("init-320");
+    let out = p.writ(None, &["init", "-y"]);
+    assert!(out.status.success(), "init: {}", text(&out));
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let hits: Vec<&str> = stdout
+        .lines()
+        .filter(|l| {
+            let low = l.to_lowercase();
+            low.contains("worktree") && low.contains("no writ hook")
+        })
+        .collect();
+    assert_eq!(
+        hits.len(),
+        1,
+        "320: one line says a worktree made before these files are committed runs no writ hooks:\n{stdout}"
+    );
+}
+
 // ── 239: the finish line ───────────────────────────────────────────────
 
 #[test]

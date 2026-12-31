@@ -786,3 +786,31 @@ fn n10_the_note_is_compact_sorted_json_with_one_newline() {
         raw.trim_end_matches('\n')
     );
 }
+
+/// Finding 321: the commits on `refs/notes/writ` carry writ's own message,
+/// "writ: note for <sha8>", never libgit2's default, and two finishes leave
+/// a two commit chain whose notes both still read.
+#[test]
+fn f321_the_notes_commit_carries_writs_message() {
+    let p = Project::new("f321");
+    p.spec("s1", "Title one", "ag1", "a.txt", "a 5 by ag1", "one");
+    p.ok(&p.main, "human", &["finish", "-y"]);
+    let first = p.head();
+    p.spec("s2", "Title two", "ag2", "b.txt", "b 5 by ag2", "two");
+    p.ok(&p.main, "human", &["finish", "-y"]);
+    let second = p.head();
+    let log = p.git(&p.main, &["log", "--format=%s", NOTES_REF]);
+    let subjects: Vec<&str> = log.lines().collect();
+    assert_eq!(
+        subjects,
+        vec![
+            format!("writ: note for {}", &second[..8]),
+            format!("writ: note for {}", &first[..8]),
+        ],
+        "{log}"
+    );
+    let all = p.git(&p.main, &["log", "--all", "--format=%B"]);
+    assert!(!all.contains("libgit2"), "{all}");
+    assert_eq!(p.note(&first)["finish_commit"], first.as_str());
+    assert_eq!(p.note(&second)["finish_commit"], second.as_str());
+}

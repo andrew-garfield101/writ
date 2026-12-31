@@ -69,6 +69,11 @@ pub trait GitOps {
 // Git2 implementation (requires `bridge` feature)
 // ---------------------------------------------------------------------------
 
+/// Finding 321: the message of the notes commit writ writes for `commit`.
+pub fn note_message(commit: &str) -> String {
+    format!("writ: note for {}", &commit[..commit.len().min(8)])
+}
+
 #[cfg(feature = "bridge")]
 mod git2_impl {
     use super::*;
@@ -142,8 +147,33 @@ mod git2_impl {
                 .map_err(|e| WritError::Other(format!("not a commit id: {e}")))?;
             let author = Self::signature_for(&repo, "AUTHOR")?;
             let committer = Self::signature_for(&repo, "COMMITTER")?;
+            let err = |e: git2::Error| WritError::Other(e.message().to_string());
             repo.note(&author, &committer, Some(notes_ref), oid, note, true)
-                .map_err(|e| WritError::Other(e.message().to_string()))?;
+                .map_err(err)?;
+            // Finding 321: libgit2 gives the notes commit its own message
+            // ("Notes added by 'git_note_create' from libgit2"), which shows
+            // in `git log --all`. Write the same commit again with writ's
+            // message: same tree, same parents, same identities, and move
+            // the ref only if nothing else moved it meanwhile.
+            let tip = repo
+                .find_reference(notes_ref)
+                .and_then(|r| r.peel_to_commit())
+                .map_err(err)?;
+            let parents: Vec<git2::Commit> = tip.parents().collect();
+            let parent_refs: Vec<&git2::Commit> = parents.iter().collect();
+            let message = note_message(commit);
+            let new = repo
+                .commit(
+                    None,
+                    &tip.author(),
+                    &tip.committer(),
+                    &message,
+                    &tip.tree().map_err(err)?,
+                    &parent_refs,
+                )
+                .map_err(err)?;
+            repo.reference_matching(notes_ref, new, true, tip.id(), &message)
+                .map_err(err)?;
             Ok(())
         }
 

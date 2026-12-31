@@ -231,7 +231,6 @@ fn wt_block_lines(out: &str) -> Vec<String> {
 // ── (B) doctor ─────────────────────────────────────────────────────────
 
 #[test]
-#[ignore = "finding 320: doctor is clean while a worktree holds unsealed changes and no hooks (0.4.8 freeze, Amis)"]
 fn doctor_reports_a_worktree_with_unsealed_changes_red_for_a_human() {
     let (p, _wt) = Project::new("doctor");
     let out = p.writ(&p.main, None, &["doctor", "--format", "json"]);
@@ -281,7 +280,6 @@ fn doctor_reports_a_worktree_with_unsealed_changes_red_for_a_human() {
 // ── (C) finish ─────────────────────────────────────────────────────────
 
 #[test]
-#[ignore = "finding 320: finish commits main's work and says nothing of a worktree with unsealed changes (0.4.8 freeze, Amis)"]
 fn finish_skips_a_worktree_with_unsealed_changes_whole_with_one_line() {
     let (p, _wt) = Project::new("finish");
     p.main_work();
@@ -324,7 +322,6 @@ fn finish_skips_a_worktree_with_unsealed_changes_whole_with_one_line() {
 }
 
 #[test]
-#[ignore = "finding 320: the dry run says nothing of a worktree with unsealed changes (0.4.8 freeze, Amis)"]
 fn the_dry_run_shows_the_same_unsealed_worktree_line() {
     let (p, _wt) = Project::new("dry");
     p.main_work();

@@ -42,6 +42,16 @@ pub enum WorktreeState {
     Committed { commit: String },
     /// The last finish skipped it, for `reason`.
     Skipped { reason: String },
+    /// Finding 320: the worktree's git tree has changes (modified, deleted
+    /// or untracked, not ignored) that no seal there holds; `no_hooks` when
+    /// it has no `.claude/settings.json`, so no writ hook runs in it.
+    Unsealed {
+        changes: usize,
+        /// In JSON only when true, so a worktree with hooks reads as no
+        /// hook reason at all.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        no_hooks: bool,
+    },
     /// Finding 315: only open specs; a finish folds them once they are done.
     Waiting { open_specs: usize },
     /// Nothing sealed that a finish would fold.
@@ -59,6 +69,13 @@ impl WorktreeStatus {
                 format!("committed in {}", &commit[..commit.len().min(7)])
             }
             WorktreeState::Skipped { reason } => format!("skipped: {reason}"),
+            WorktreeState::Unsealed { changes, no_hooks } => {
+                let mut t = format!("unsealed: {changes} change(s) no seal holds");
+                if *no_hooks {
+                    t.push_str("; no writ hook runs there (.claude/settings.json is not in it)");
+                }
+                t
+            }
             WorktreeState::Waiting { open_specs } => format!("waiting: {open_specs} open spec(s)"),
             WorktreeState::NothingNew => "nothing new".to_string(),
             WorktreeState::Gone { .. } => "gone: folds at the next finish".to_string(),
@@ -124,11 +141,73 @@ pub fn worktree_statuses(repo: &Repository) -> Vec<WorktreeStatus> {
     out
 }
 
+/// Finding 320: a live worktree's changes no seal holds, and whether a
+/// writ hook can run there.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UnsealedChanges {
+    /// Worktree-relative paths, sorted: modified, deleted or untracked (not
+    /// ignored by git or `.writignore`) whose bytes differ from the last
+    /// content a seal in the worktree's workspace holds.
+    pub paths: Vec<String>,
+    /// The worktree has no `.claude/settings.json`, so no writ hook runs.
+    pub no_hooks: bool,
+}
+
+/// Finding 320: [`UnsealedChanges`] of the worktree at `dir` (workspace
+/// `ws`). One `git status` in the worktree (git's stat cache; ignored files
+/// never listed), then a hash of each listed path against the workspace
+/// index. Writes nothing. `None` when git cannot be run there.
+pub fn unsealed_changes(repo: &Repository, dir: &Path, ws: &str) -> Option<UnsealedChanges> {
+    let out = std::process::Command::new("git")
+        .args([
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--no-renames",
+        ])
+        .current_dir(dir)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    let index = crate::index::Index::load(
+        &repo
+            .writ_dir()
+            .join("workspaces")
+            .join(ws)
+            .join("index.json"),
+    )
+    .unwrap_or_default();
+    let rules = crate::ignore::IgnoreRules::load(dir);
+    let mut paths: Vec<String> = out
+        .stdout
+        .split(|b| *b == 0)
+        .filter(|e| e.len() > 3)
+        .map(|e| String::from_utf8_lossy(&e[3..]).into_owned())
+        .filter(|p| !p.ends_with('/') && !rules.is_path_ignored(p))
+        .filter(|p| {
+            let on_disk = std::fs::read(dir.join(p))
+                .ok()
+                .map(|b| crate::hash::hash_bytes(&b));
+            on_disk.as_deref() != index.get_hash(p)
+        })
+        .collect();
+    paths.sort();
+    paths.dedup();
+    Some(UnsealedChanges {
+        paths,
+        no_hooks: !dir.join(".claude").join("settings.json").is_file(),
+    })
+}
+
 /// A worktree's state from its counts, in precedence order: gone, the last
 /// finish's skip, done work to fold, open specs (finding 315), the commit
 /// that folded it, else nothing new.
 fn classify(
     gone: bool,
+    unsealed: Option<&UnsealedChanges>,
     skip_reason: Option<String>,
     done: usize,
     open: usize,
@@ -139,6 +218,12 @@ fn classify(
             WorktreeState::Gone { done_specs: done }
         } else {
             WorktreeState::NothingNew
+        };
+    }
+    if let Some(u) = unsealed.filter(|u| !u.paths.is_empty()) {
+        return WorktreeState::Unsealed {
+            changes: u.paths.len(),
+            no_hooks: u.no_hooks,
         };
     }
     if let Some(reason) = skip_reason {
@@ -208,7 +293,15 @@ fn status_of(
                 )
         })
         .count();
-    let state = classify(gone, skip_reason, done_uncommitted, open, committed);
+    let unsealed = (!gone).then(|| unsealed_changes(repo, dir, ws)).flatten();
+    let state = classify(
+        gone,
+        unsealed.as_ref(),
+        skip_reason,
+        done_uncommitted,
+        open,
+        committed,
+    );
     WorktreeStatus {
         id,
         path: relative(main, dir),
@@ -219,7 +312,7 @@ fn status_of(
 }
 
 /// `(id, directory)` of every linked worktree git lists for `main`.
-fn live_worktrees(main: &Path) -> Vec<(String, PathBuf)> {
+pub fn live_worktrees(main: &Path) -> Vec<(String, PathBuf)> {
     let worktrees_dir = main.join(".git").join("worktrees");
     let Ok(rd) = std::fs::read_dir(&worktrees_dir) else {
         return Vec::new();
@@ -283,25 +376,55 @@ mod tests {
     #[test]
     fn f315_a_worktree_with_only_open_specs_is_waiting() {
         assert_eq!(
-            classify(false, None, 0, 1, None),
+            classify(false, None, None, 0, 1, None),
             WorktreeState::Waiting { open_specs: 1 }
         );
         assert_eq!(
-            classify(false, None, 0, 2, Some("abc".into())),
+            classify(false, None, None, 0, 2, Some("abc".into())),
             WorktreeState::Waiting { open_specs: 2 }
         );
         assert_eq!(
-            classify(false, None, 1, 1, None),
+            classify(false, None, None, 1, 1, None),
             WorktreeState::Ready { done_specs: 1 }
         );
         assert_eq!(
-            classify(false, Some("live".into()), 0, 1, None),
+            classify(false, None, Some("live".into()), 0, 1, None),
             WorktreeState::Skipped {
                 reason: "live".into()
             }
         );
-        assert_eq!(classify(false, None, 0, 0, None), WorktreeState::NothingNew);
-        assert_eq!(classify(true, None, 0, 1, None), WorktreeState::NothingNew);
+        assert_eq!(
+            classify(false, None, None, 0, 0, None),
+            WorktreeState::NothingNew
+        );
+        // Finding 320: any change no seal holds comes before everything
+        // but gone; an empty set changes nothing.
+        let u = UnsealedChanges {
+            paths: vec!["a.txt".into(), "b.txt".into()],
+            no_hooks: true,
+        };
+        assert_eq!(
+            classify(
+                false,
+                Some(&u),
+                Some("live".into()),
+                1,
+                1,
+                Some("abc".into())
+            ),
+            WorktreeState::Unsealed {
+                changes: 2,
+                no_hooks: true
+            }
+        );
+        assert_eq!(
+            classify(false, Some(&UnsealedChanges::default()), None, 0, 0, None),
+            WorktreeState::NothingNew
+        );
+        assert_eq!(
+            classify(true, None, None, 0, 1, None),
+            WorktreeState::NothingNew
+        );
     }
 
     #[test]

@@ -411,6 +411,29 @@ fn settings_hook_stale(settings: &serde_json::Value) -> bool {
     false
 }
 
+/// Findings 239 and 320: the files of [`crate::template::GENERATED_PATHS`]
+/// git lists as untracked in the checkout at `root` (empty when none, or
+/// when git cannot be run).
+pub fn generated_untracked(root: &Path) -> Vec<String> {
+    std::process::Command::new("git")
+        .args(["ls-files", "--others", "--exclude-standard", "--"])
+        .args(crate::template::GENERATED_PATHS)
+        .current_dir(root)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .filter(|l| !l.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Finding 233: the writ the generated hooks would run in this environment,
 /// by the same order as [`crate::template::hook_writ_resolver`]: `WRIT_BIN`
 /// when set, then PATH's first `writ`, then the known install locations

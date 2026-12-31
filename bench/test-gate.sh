@@ -19,6 +19,8 @@ VENV="${VENV:-$ROOT/.venv311}"
 OUT="$ROOT/bench/context/results/test-gate.json"
 mkdir -p "$(dirname "$OUT")"
 cd "$ROOT"
+# shellcheck disable=SC1091
+. "$ROOT/bench/release_checks/budgets.env"
 
 # Run from a bare `git archive` (CC's control): no `.writ/` at the root means the
 # checks that read "this repo's" store (verify, doctor, survival, hook latency,
@@ -112,7 +114,8 @@ verify_json="$(python3 "$ROOT/bench/verify_check.py" "$ROOT" --writ "$WRIT_BIN" 
 # the tests asserting its absence do not count). The brief must stay under
 # 2 KB and carry a `doctor:` line.
 # Survival tier (sprint 4, Aubs negative 4), run FIRST: `writ doctor
-# --survival` on this repo, release build, budget 10 s. The fast doctor below
+# --survival` on this repo, release build, budget SURVIVAL_FULL_BUDGET_MS from
+# bench/release_checks/budgets.env (finding 317). The fast doctor below
 # then reads the cached result, so on a green store its headline must be the
 # green form "fast checks clean; survival green as of <newest seal12>; safe to
 # finish" (negative 3, positive case). Once the tier exists the binary may
@@ -182,7 +185,7 @@ RUST_LOG="$rust_log" PY_LOG="$py_log" RUST_RC=$rust_rc PY_RC=$py_rc \
 VERIFY_JSON="$verify_json" VERIFY_RC=$verify_rc \
 SURVIVAL_JSON="$survival_json" SURVIVAL_MS="$survival_ms" SURVIVAL_RC="$survival_rc" NEWEST_SEAL="$newest_seal" \
 HOOK_JSON="$hook_json" HOOK_RC=$hook_rc FLEET_JSON="$fleet_json" FLEET_RC=$fleet_rc DOCTOR_JSON="$doctor_json" DOCTOR_RC=$doctor_rc DOCTOR_MS="$doctor_ms" SAFE_HITS="$safe_hits" BRIEF_OUT="$brief_out" \
-NO_STORE=$NO_STORE BARE="$bare_ignores" OUT="$OUT" python3 - <<'PY'
+SURVIVAL_FULL_BUDGET_MS="$SURVIVAL_FULL_BUDGET_MS" NO_STORE=$NO_STORE BARE="$bare_ignores" OUT="$OUT" python3 - <<'PY'
 import json, os, re, datetime as dt
 
 rust = open(os.environ["RUST_LOG"]).read()
@@ -296,7 +299,9 @@ else:
         problems.append(f"doctor: exit {doctor['rc']} on this repo: {doctor.get('findings') or doctor.get('error')}")
     if doctor["wall_ms_median5"] is None or doctor["wall_ms_median5"] > DOCTOR_BUDGET_MS:
         problems.append(f"doctor: {doctor['wall_ms_median5']} ms median wall time, budget {DOCTOR_BUDGET_MS} ms")
-    SURVIVAL_BUDGET_MS = 10_000
+    # Finding 317: the same number doctor_timing.sh checks, from bench/release_checks/budgets.env
+    # (derived on the freeze store; the file names it). The gate's own run is the full tier.
+    SURVIVAL_BUDGET_MS = int(os.environ["SURVIVAL_FULL_BUDGET_MS"])
     survival = {"budget_ms": SURVIVAL_BUDGET_MS}
     if os.environ.get("SURVIVAL_RC", "") == "":
         survival["available"] = False

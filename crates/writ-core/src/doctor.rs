@@ -78,6 +78,10 @@ pub const CLEAN_HEADLINE: &str = "fast checks clean";
 pub const CHECK_SURVIVAL: &str = crate::convergence::survival::CHECK_SURVIVAL;
 /// Sprint 12 item 2 slice 2: a git worktree the last finish skipped.
 pub const CHECK_WORKTREE_UNCONVERGED: &str = "worktree_unconverged";
+/// Finding 320: a live git worktree holds changes no seal there holds
+/// (typically: no writ hook runs in it because the generated files were
+/// never committed, so the worktree was made without them).
+pub const CHECK_WORKTREE_UNSEALED: &str = "worktree_unsealed";
 
 /// Said only when the fast tier is clean and the survival tier is green on
 /// the current state (Aubs's honesty condition).
@@ -345,7 +349,12 @@ impl DoctorReport {
 
     /// True when `writ finish` must refuse (any red finding).
     pub fn blocks_finish(&self) -> bool {
-        self.red > 0
+        // Finding 320: finish skips a worktree with unsealed changes whole
+        // and says so in its Worktrees block, so that red finding does not
+        // hold back main's own work.
+        self.findings
+            .iter()
+            .any(|f| f.severity == Severity::Red && f.check != CHECK_WORKTREE_UNSEALED)
     }
 
     /// The single `doctor:` line for `writ context --format brief`.
@@ -629,9 +638,16 @@ pub fn run(repo: &Repository) -> WritResult<DoctorReport> {
     findings.extend(killed);
     done(CHECK_HOOK_KILLED, &mut checks_run, &mut lap);
 
-    let (unconverged, live_worktrees, held_specs) = check_worktree_unconverged(repo, &specs);
+    let (unsealed_wt, unsealed_ws) = check_worktree_unsealed(repo);
+    let unsealed_ms = lap.elapsed().as_millis() as u64;
+    lap = Instant::now();
+    let (unconverged, live_worktrees, held_specs) =
+        check_worktree_unconverged(repo, &specs, &unsealed_ws);
     findings.extend(unconverged);
     done(CHECK_WORKTREE_UNCONVERGED, &mut checks_run, &mut lap);
+
+    findings.extend(unsealed_wt);
+    done(CHECK_WORKTREE_UNSEALED, &mut checks_run, &mut lap);
 
     mark_live_claims(repo.writ_dir(), &mut findings, &specs, &ctx, &actor);
     // Finding 169: ambiguous Bash writes are for their candidates only.
@@ -714,6 +730,120 @@ pub fn next_action(findings: &[DoctorFinding], specs: &[crate::spec::Spec]) -> S
     }
 }
 
+/// Finding 320: one red finding per live git worktree whose git tree has
+/// changes no seal there holds. It names the worktree, its directory and
+/// the count; when the worktree runs no writ hook it says why (writ's
+/// generated files are missing there, and uncommitted on main when git
+/// says so), and its fix, for a human, commits them on main and checks
+/// them out in the worktree. The edits then still need a seal there.
+fn check_worktree_unsealed(
+    repo: &Repository,
+) -> (Vec<DoctorFinding>, std::collections::HashSet<String>) {
+    let statuses = crate::worktree_status::worktree_statuses(repo);
+    let main = repo
+        .writ_dir()
+        .parent()
+        .unwrap_or(repo.root())
+        .to_path_buf();
+    let mut out = Vec::new();
+    let mut ws_names = std::collections::HashSet::new();
+    for st in statuses {
+        let crate::worktree_status::WorktreeState::Unsealed { changes, no_hooks } = st.state else {
+            continue;
+        };
+        ws_names.insert(crate::locate::worktree_workspace_name(&st.id));
+        let head = format!(
+            "worktree {} ({}) has {changes} unsealed change(s) that no seal there holds",
+            st.id, st.path
+        );
+        if !no_hooks {
+            let mut f = DoctorFinding::new(
+                CHECK_WORKTREE_UNSEALED,
+                Severity::Red,
+                format!(
+                    "{head}; the agent there seals them under a spec it claims there, or a person \
+                     decides; `writ finish` skips the worktree until then"
+                ),
+                "",
+                Vec::new(),
+            );
+            f.anyone_may_fix = false;
+            out.push(f);
+            continue;
+        }
+        let untracked = crate::hooks::generated_untracked(&main);
+        let files: Vec<&str> = if untracked.is_empty() {
+            crate::template::GENERATED_PATHS
+                .iter()
+                .copied()
+                .filter(|p| main.join(p).exists())
+                .collect()
+        } else {
+            untracked.iter().map(String::as_str).collect()
+        };
+        let quoted = files
+            .iter()
+            .map(|f| shell_quote(f))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let branch = main_branch(&main);
+        let dir = shell_quote(&st.path);
+        let (why, fix) = if untracked.is_empty() {
+            (
+                "it was made before writ's generated files were committed, so no writ hook runs \
+                 there (.claude/settings.json is not in it)"
+                    .to_string(),
+                format!("git -C {dir} checkout {branch} -- {quoted}"),
+            )
+        } else {
+            (
+                format!(
+                    "no writ hook runs there because writ's generated files are uncommitted on \
+                     main ({}), so a worktree made from a commit lacks them",
+                    files.join(", ")
+                ),
+                format!(
+                    "git add {quoted} && git commit -m \"Add writ's generated files\" && \
+                     git -C {dir} checkout {branch} -- {quoted}"
+                ),
+            )
+        };
+        let mut f = DoctorFinding::new(
+            CHECK_WORKTREE_UNSEALED,
+            Severity::Red,
+            format!(
+                "{head}; {why}; the fix commits the generated files on main and checks them out \
+                 in the worktree, then the agent there seals its edits; `writ finish` skips the \
+                 worktree until then"
+            ),
+            fix,
+            Vec::new(),
+        );
+        f.anyone_may_fix = false;
+        f.message.push_str(
+            "; the fix is for a human: it commits to git and changes files in another checkout",
+        );
+        out.push(f);
+    }
+    (out, ws_names)
+}
+
+/// The main checkout's branch name for a checkout command, `HEAD` when git
+/// cannot say (detached or no git).
+fn main_branch(main: &Path) -> String {
+    std::process::Command::new("git")
+        .args(["rev-parse", "--abbrev-ref", "HEAD"])
+        .current_dir(main)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|b| !b.is_empty() && b != "HEAD")
+        .unwrap_or_else(|| "HEAD".to_string())
+}
+
 /// Sprint 12 item 2 slice 2: one yellow finding per git worktree the last
 /// finish skipped, from the record finish wrote under main's store
 /// (`.writ/workspaces/<ws>/skipped.json`; no git, no audit). The finding
@@ -726,6 +856,7 @@ pub fn next_action(findings: &[DoctorFinding], specs: &[crate::spec::Spec]) -> S
 fn check_worktree_unconverged(
     repo: &Repository,
     specs: &[crate::spec::Spec],
+    unsealed: &std::collections::HashSet<String>,
 ) -> (
     Vec<DoctorFinding>,
     Vec<String>,
@@ -803,6 +934,11 @@ fn check_worktree_unconverged(
         // running) is work in progress, not a fault.
         if rec.reason == "live claim" || rec.reason == "live agent" {
             info.push(format!("{} (finish skipped it at {when})", rec.line));
+            continue;
+        }
+        // Finding 320: one finding per worktree; a worktree that holds
+        // unsealed changes now is worktree_unsealed's, which says why.
+        if unsealed.contains(&ws) {
             continue;
         }
         out.push(DoctorFinding::new(

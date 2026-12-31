@@ -179,7 +179,6 @@ fn f237_init_ends_with_one_line_saying_the_generated_files_are_yours_to_commit()
 /// line, so this can join that line or precede it): "A git worktree made
 /// before you commit these files runs no writ hooks."
 #[test]
-#[ignore = "finding 320: init does not warn that worktrees made before the commit run no hooks (0.4.8 freeze, Amis)"]
 fn f320_init_says_a_worktree_made_before_the_commit_runs_no_writ_hooks() {
     let p = Project::new("init-320");
     let out = p.writ(None, &["init", "-y"]);

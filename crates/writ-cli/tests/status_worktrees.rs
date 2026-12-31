@@ -628,7 +628,6 @@ fn a_worktree_with_only_open_specs_reads_waiting() {
 /// reads `unsealed` with its change count (a tracked file modified, an
 /// untracked file added: 2), and says no writ hook runs there.
 #[test]
-#[ignore = "finding 320: a worktree with unsealed changes and no hooks reads nothing new (0.4.8 freeze, Amis)"]
 fn a_worktree_with_unsealed_changes_and_no_hooks_reads_unsealed_with_the_reason() {
     let p = Project::new_with("unsealed-nohook", false);
     let wt = p.sibling("wt");
@@ -671,7 +670,6 @@ fn a_worktree_with_unsealed_changes_and_no_hooks_reads_unsealed_with_the_reason(
 /// in the worktree, but a hand edit there was never sealed. It reads
 /// unsealed with its count, and no hook reason (the hooks exist).
 #[test]
-#[ignore = "finding 320: a worktree with unsealed changes reads nothing new (0.4.8 freeze, Amis)"]
 fn a_worktree_with_unsealed_changes_and_hooks_reads_unsealed_without_the_hook_reason() {
     let p = Project::new("unsealed-hooks");
     let wt = p.sibling("wt");

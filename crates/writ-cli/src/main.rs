@@ -3007,6 +3007,11 @@ fn cmd_init(
                 "{}",
                 "Ready. Agents in this directory will use writ automatically.".bold()
             );
+            // Finding 320: before they are committed, a git worktree made
+            // from a commit lacks the hooks, so nothing there is sealed.
+            if generated_untracked_line(cwd).is_some() {
+                println!("A git worktree made before you commit these files runs no writ hooks.");
+            }
             // Finding 237: the last line says whose the generated files are.
             println!(
                 "The files writ generated ({}) are yours to commit with git if teammates should have them.",

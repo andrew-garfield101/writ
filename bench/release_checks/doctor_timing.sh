@@ -10,14 +10,15 @@
 #
 # Checks (budgets, not the claim's exact range; the range is what it prints):
 #   1. fast tier median under 1000 ms
-#   2. survival full run max under 12000 ms (0.4.7, item 11 and finding 260: the full run
-#      is ceil(1.5 x 7,978 ms) on this repository at 773 seals, Haris 2026-12-13; it was
-#      5000 ms from sprint 6 to 0.4.6, which 0.4.6 missed at 7.0 s and 2d57490 at 9.1 s)
+#   2. survival full run max under SURVIVAL_FULL_BUDGET_MS from budgets.env (finding 317:
+#      one number for this check and the gate, derived on the freeze store; the file names
+#      the store, the median and the evidence. It was 12000 ms at 773 seals in 0.4.7 and
+#      5000 ms from sprint 6 to 0.4.6)
 #   3. survival cached (nothing changed since the last run, cache served, no audit) median
 #      under 1000 ms (the line was called "incremental (cache warm)" through 0.4.6)
 #   4. the copy's doctor result equals the repo's (same findings), so the copy is faithful
-#   5. survival incremental median under 5000 ms in each common shape since the last run
-#      (0.4.7, Haris's shapes; the 5 s budget applies here): I1 one new seal of a small
+#   5. survival incremental median under SURVIVAL_INCREMENTAL_BUDGET_MS (budgets.env) in each
+#      common shape since the last run (0.4.7, Haris's shapes): I1 one new seal of a small
 #      file on an open spec; I2 one new seal of crates/writ-core/src/repo.rs (a line
 #      appended); I3 HEAD moved by `git commit --no-verify` adding one line to
 #      crates/writ-core/src/doctor.rs, every line kept, no seal
@@ -36,6 +37,8 @@
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$HERE/_lib.sh"
+. "$HERE/budgets.env"
+FULL_MS="$SURVIVAL_FULL_BUDGET_MS"; INCR_MS="$SURVIVAL_INCREMENTAL_BUDGET_MS"
 ROOT="$(cd "$HERE/../.." && pwd)"
 WRIT="$(rc_bin "${1:-$ROOT/target/release/writ}")"
 REPO="$(cd "${3:-$ROOT}" && pwd)"
@@ -145,15 +148,15 @@ fi
 echo "findings: copy $copy_kinds, repo $repo_kinds"
 
 chk "1 fast median < 1000 ms ($(med "${fast[@]}"))" '[ "$(med "${fast[@]}")" -lt 1000 ]'
-chk "2 survival full max < 12000 ms ($(mx "${full[@]}"))" '[ "$(mx "${full[@]}")" -lt 12000 ]'
+chk "2 survival full max < $FULL_MS ms ($(mx "${full[@]}"))" '[ "$(mx "${full[@]}")" -lt "$FULL_MS" ]'
 chk "3 survival cached median < 1000 ms ($(med "${incr[@]}"))" '[ "$(med "${incr[@]}")" -lt 1000 ]'
 chk "4 copy doctor findings equal the repo's" '[ "$copy_kinds" = "$repo_kinds" ]'
 # The incremental shapes are measurable only from a green state: with no current green
 # run every run audits in full. A copy that is not green is reported, not judged.
 GREEN=0; case "$full_head" in *"survival green"*) GREEN=1;; esac
 [ "$GREEN" = 1 ] || echo "NOTE 5 and 6 not judged: survival on the copy is not green ($full_head)"
-[ "$GREEN" = 1 ] && chk "5 survival incremental median < 5000 ms in I1, I2, I3 ($(med "${one[@]}"), $(med "${two[@]}"), $(med "${three[@]}"))" \
-    '[ "$(med "${one[@]}")" -lt 5000 ] && [ "$(med "${two[@]}")" -lt 5000 ] && [ "$(med "${three[@]}")" -lt 5000 ]'
+[ "$GREEN" = 1 ] && chk "5 survival incremental median < $INCR_MS ms in I1, I2, I3 ($(med "${one[@]}"), $(med "${two[@]}"), $(med "${three[@]}"))" \
+    '[ "$(med "${one[@]}")" -lt "$INCR_MS" ] && [ "$(med "${two[@]}")" -lt "$INCR_MS" ] && [ "$(med "${three[@]}")" -lt "$INCR_MS" ]'
 [ "$GREEN" = 1 ] && chk "6 I4 (260): the incremental verdict equals the full run's (lost count and survival findings)" \
     'python3 -c "import json,sys; a=json.loads(sys.argv[1]); b=json.loads(sys.argv[2]); sys.exit(0 if (a[\"lost\"], a[\"findings\"]) == (b[\"lost\"], b[\"findings\"]) else 1)" "$i4_incr" "$i4_full"'
 exit $fail

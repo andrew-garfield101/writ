@@ -891,6 +891,9 @@ pub fn fold_worktrees(repo: &mut Repository, dry_run: bool) -> CliResult<Worktre
     // Finding 303: a dry run plans each worktree against main as the ones
     // before it would leave it, so it names the same skips as the finish.
     let mut overlay = Overlay::new();
+    // Finding 320: worktrees a fold plan already judged (folded or
+    // skipped); the rest are checked for unsealed changes below.
+    let mut planned: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for ws in fold_order(repo)? {
         // Finding 299: converge seals an earlier finish wrote before its
         // commit failed are this finish's to commit.
@@ -923,6 +926,7 @@ pub fn fold_worktrees(repo: &mut Repository, dry_run: bool) -> CliResult<Worktre
         let Some(plan) = plan_worktree_fold_over(repo, &ws, &overlay)? else {
             continue;
         };
+        planned.insert(ws.clone());
         match &plan.outcome {
             FoldOutcome::Unchanged => {
                 if !dry_run {
@@ -977,7 +981,58 @@ pub fn fold_worktrees(repo: &mut Repository, dry_run: bool) -> CliResult<Worktre
             }
         }
     }
+    // Finding 320 (C): a live worktree holding changes no seal covers (an
+    // agent edited it with no writ hook running, usually because the
+    // generated files were never committed) is skipped whole with one line,
+    // in the dry run too. No skip record is written: doctor's
+    // `worktree_unsealed` finding reads the worktree's state itself.
+    let main = repo
+        .writ_dir()
+        .parent()
+        .unwrap_or(repo.root())
+        .to_path_buf();
+    for (id, dir) in writ_core::worktree_status::live_worktrees(&main) {
+        let ws = writ_core::locate::worktree_workspace_name(&id);
+        if planned.contains(&ws) {
+            continue;
+        }
+        let Some(unsealed) = writ_core::worktree_status::unsealed_changes(repo, &dir, &ws) else {
+            continue;
+        };
+        if unsealed.paths.is_empty() {
+            continue;
+        }
+        let shown = writ_core::convergence::worktree::display_relative(repo.root(), &dir);
+        out.lines.push(format!(
+            "  {} {}",
+            "✗".red(),
+            unsealed_line(&id, &shown, &unsealed)
+        ));
+        out.skipped.push(SkippedWorktree {
+            id: id.clone(),
+            paths: unsealed.paths.clone(),
+            word: "unsealed changes",
+        });
+    }
     Ok(out)
+}
+
+/// Finding 320 (C): the line for a worktree skipped because it holds
+/// changes no seal covers.
+pub fn unsealed_line(
+    id: &str,
+    dir: &str,
+    u: &writ_core::worktree_status::UnsealedChanges,
+) -> String {
+    let hooks = if u.no_hooks {
+        "; no writ hook runs there (.claude/settings.json is not in it)"
+    } else {
+        ""
+    };
+    format!(
+        "worktree {id} ({dir}) has {} unsealed change(s) no seal holds{hooks}; seal them there, then finish again",
+        u.paths.len()
+    )
 }
 
 /// Slice 3: a resolved region, under its worktree's line.

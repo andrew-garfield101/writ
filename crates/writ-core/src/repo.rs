@@ -1284,26 +1284,29 @@ impl Repository {
             };
         let mut shared = Vec::new();
         for (path, staged_hash) in stage {
-            let (open_specs, open_hashes): (Vec<(String, String)>, Vec<Option<String>>) = open
-                .iter()
-                .filter_map(|(spec, seals)| {
-                    newest_touch(seals, path)
-                        .map(|(_, seal_id, hash)| ((spec.id.clone(), seal_id), hash))
-                })
-                .unzip();
-            if open_specs.is_empty() {
-                continue;
-            }
             let own = committing
                 .iter()
                 .filter_map(|(spec, seals)| {
                     newest_touch(seals, path).map(|(at, _, hash)| (at, spec.id.clone(), hash))
                 })
                 .max_by_key(|(at, _, _)| *at);
-            let (spec_id, own_hash) = match own {
-                Some((_, id, hash)) => (id, hash),
-                None => continue,
+            let Some((own_at, spec_id, own_hash)) = own else {
+                continue;
             };
+            // Finding 318: an open spec's seal older than the committing
+            // spec's own is superseded history; only a later one can hold
+            // work that stays uncommitted.
+            let (open_specs, open_hashes): (Vec<(String, String)>, Vec<Option<String>>) = open
+                .iter()
+                .filter_map(|(spec, seals)| {
+                    newest_touch(seals, path)
+                        .filter(|(at, _, _)| *at > own_at)
+                        .map(|(_, seal_id, hash)| ((spec.id.clone(), seal_id), hash))
+                })
+                .unzip();
+            if open_specs.is_empty() {
+                continue;
+            }
             shared.push(SharedOpenFile {
                 path: path.clone(),
                 spec_id,

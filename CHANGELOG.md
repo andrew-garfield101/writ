@@ -48,6 +48,7 @@ This project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `writ doctor` said "fast checks clean" and `next: nothing to do` while hooks.log showed hook runs that could not read the store and their edits were unsealed. It now raises a red `version_skew` finding: "a hook ran writ <version> at <path>, which cannot read this store (schema v<N>); <count> edit(s) since <time> were not sealed: <files>", followed by the upgrade line for that binary's installer. The fix is for a human, and `next` names it. A refusal older than the last seal is not reported. (finding 314)
 - `writ status` showed a git worktree whose only specs are still open as "nothing new". It now reads `waiting: <N> open spec(s)`, and in JSON `{kind: "waiting", open_specs: N}`. (finding 315)
 - An auto spec's title and its seal's summary could name a file the seal did not hold. A Bash call that rewrote a file with the same bytes counted it as written, so you got "auto: Bash 2 paths: app.txt, same.txt" on a seal of app.txt alone. The title and summary now name only the files with a change. (finding 306)
+- `writ finish` could say an open spec's seal "sealed it later, and that stays uncommitted" when that seal was older than the content it committed and the working tree matched the commit. It now names only an open spec's seal made after the committed spec's own seal of the file. (finding 318)
 
 
 ## [0.4.7] — 2026-12-26

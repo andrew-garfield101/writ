@@ -270,3 +270,38 @@ fn f311_converge_dry_run_changes_nothing() {
     let (p, _) = converge("conv-dry");
     assert_dry_run_changes_nothing(&p, Y2);
 }
+
+/// Finding 318: an open spec's seal of the path that is older than the
+/// committed content (superseded) is history: finish names no seal as
+/// staying uncommitted, and never says "same content", when the tree holds
+/// exactly what it commits. Found by CC landing batches 4 and 5: the auto
+/// spec's 16:50 seal of doctor.rs and repo.rs was named as "sealed it
+/// later, and that stays uncommitted" while the tree equalled HEAD.
+#[test]
+fn f318_an_older_open_seal_is_never_named_as_staying_uncommitted() {
+    let p = Project::new("older");
+    p.spec_add("bravo", SPEC_B);
+    let b = p.seal("bravo", SPEC_B, X);
+    p.spec_add("alpha", SPEC_A);
+    p.seal("alpha", SPEC_A, X2);
+    p.done("alpha", SPEC_A);
+    let out = p.writ("human", &["finish", "-y"]);
+    let text = combined(&out);
+    assert!(out.status.success(), "finish -y:\n{text}");
+    assert_eq!(
+        p.git(&["show", &format!("HEAD:{PATH}")]),
+        X2,
+        "the commit holds {SPEC_A}'s content\n{text}"
+    );
+    assert_eq!(p.read(), X2, "the tree equals the commit\n{text}");
+    let short = &b[..b.len().min(12)];
+    assert!(
+        !text.contains("stays uncommitted"),
+        "318: nothing stays uncommitted:\n{text}"
+    );
+    assert!(
+        !text.contains(short),
+        "318: {SPEC_B}'s older seal {short} is not named:\n{text}"
+    );
+    assert!(!text.contains("same content"), "318:\n{text}");
+}

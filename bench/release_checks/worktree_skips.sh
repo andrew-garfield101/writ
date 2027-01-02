@@ -21,6 +21,9 @@
 #   note      only a removed worktree: its note, exit 0
 #   cc-gone   Claude Code's cleanup: .claude/worktrees/cc removed and its branch
 #             worktree-cc deleted before finish; control: branch kept
+#   320       a worktree made before the generated files were committed (no hook
+#             settings there) with 2 unsealed changes: one ✗ line, exit 1, the dry
+#             run shows the same line (worktree_unsealed_320.rs)
 #   305       inside one worktree, spec sb removes one of spec sa's two lines
 #             (another agent, --allow-removals) and keeps the other; before
 #             finding 305 finish skipped it ("would drop 1 sealed line(s)")
@@ -30,8 +33,8 @@
 # are not pinned there; they are the forms in convergence/worktree.rs
 # (SkipReason) as finish prints them, reviewed with Haris.
 #
-# FAILS ON 0.4.7 (0/15, fixture: `spec done` inside a worktree is "not a writ
-# repository" there). 15/15 on the 0.4.8 tree (main b53ef01 plus slice 2 and fold-excused-305;
+# FAILS ON 0.4.7 (0/17, fixture: `spec done` inside a worktree is "not a writ
+# repository" there). 17/17 on the 0.4.8 tree (main b53ef01 plus slice 2 and fold-excused-305;
 # check 13 fails before 305 with the "would drop" skip).
 #
 # Usage: worktree_skips.sh [WRIT_BIN] [SCRATCH_DIR]
@@ -51,7 +54,7 @@ from pathlib import Path
 WRIT, D = os.environ["WRIT"], Path(os.environ["D"])
 HOME = D / "home"; HOME.mkdir(); (HOME / "empty-gitconfig").write_text("")
 fails = ran = 0
-DECLARED = 15
+DECLARED = 17
 
 def chk(name, ok, detail=""):
     global fails, ran
@@ -138,7 +141,8 @@ p.done(x, "ax", "sx")
 p.sealed_and_done(y, "ay", "sy", "c.txt", numbered("c", [(9, "c 9 from wt-y")]))
 main_seal = p.sealed_and_done(p.main, "am", "sm", "a.txt", numbered("a", [(5, "a 5 from main")]))
 X_LINE = (f"  ✗ worktree wt-x (../wt-x) not converged: changed in main (seal {main_seal[:12]}) and in wt-x "
-          f"(seal {x_seal[:12]}): a.txt line 5; in ../wt-x, take main's a.txt line 5 into your copy and seal it, then finish again")
+          f"(seal {x_seal[:12]}): a.txt line 5; in ../wt-x, take main's a.txt line 5 into your copy and seal it with "
+          "`writ seal --spec sx --paths a.txt`, then finish again")
 head0 = p.head()
 rc, o, e = p.finish("--dry-run")
 block, dry = o.find("Worktrees:"), o.find("DRY RUN")
@@ -278,6 +282,49 @@ for n, (tag, delete) in ((14, ("cc-branch-gone", True)), (15, ("cc-branch-kept",
     chk(f"{n} Claude Code layout worktree removed, {what}: finish lands its sealed line from the store with the gone note, exit 0, survival green",
         rc == 0 and CC_GONE in lines(o) and "c 6 from cc" in c and rs == 0 and "survival green" in sv,
         f"rc={rc} stdout={o!r} stderr={e!r} survival={sv[:200]!r}")
+
+# --- 320: a worktree made before the generated files were committed -----------------------
+def unsealed_project(tag):
+    """main with a.txt and c.txt, `writ init -y` left uncommitted, worktree ../wt
+    (branch b) with no .claude/settings.json, one tracked edit and one new file."""
+    base = D / tag; m = base / "main"; m.mkdir(parents=True)
+    git(m, "init", "-q", "-b", "main"); git(m, "config", "user.name", "t"); git(m, "config", "user.email", "t@localhost")
+    (m / "a.txt").write_text(numbered("a")); (m / "c.txt").write_text(numbered("c"))
+    git(m, "add", "-A"); git(m, "commit", "-qm", "base")
+    rc, o, e = w(m, "init", "-y"); assert rc == 0, o + e
+    git(m, "worktree", "add", "-q", "../wt", "-b", "b"); wt = base / "wt"
+    assert not (wt / ".claude/settings.json").exists(), "fixture: generated files are not in the worktree"
+    (wt / "a.txt").write_text(numbered("a", [(4, "a 4 edited in wt")])); (wt / "new.txt").write_text("new in wt\n")
+    ok_ = lambda *a: w(m, *a, agent="am")
+    for args in (("spec", "add", "--id", "sm", "--title", "sm", "--claim"),):
+        rc, o, e = ok_(*args); assert rc == 0, o + e
+    (m / "c.txt").write_text(numbered("c", [(2, "c 2 from main")]))
+    for args in (("seal", "-s", "work", "--agent", "am", "--spec", "sm", "--paths", "c.txt"),
+                 ("spec", "done", "sm", "--agent", "am", "-s", "done", "--no-seal")):
+        rc, o, e = ok_(*args); assert rc == 0, o + e
+    return m, wt
+
+def wt_lines(out):
+    blk, on = [], False
+    for l in out.splitlines():
+        if l.strip() == "Worktrees:": on = True; continue
+        if on and l.startswith("  ") and "worktree wt (../wt)" in l: blk.append(l)
+        elif on and l.strip() and not l.startswith("  "): on = False
+    return blk
+
+m, wt = unsealed_project("f320")
+base_head = git(m, "rev-parse", "HEAD").strip()
+rd, od, ed = w(m, "finish", "--dry-run")
+rf, of, ef = w(m, "finish", "-y")
+dl, fl = wt_lines(od), wt_lines(of)
+files = git(m, "show", "--name-only", "--format=", "HEAD").split()
+chk("16 320: finish skips a worktree with 2 unsealed changes with one ✗ line naming it, exits 1, commits main's own work and none of the worktree's",
+    rf == 1 and len(fl) == 1 and fl[0].lstrip().startswith("✗") and "unsealed" in fl[0].lower() and "2 unsealed" in fl[0]
+    and git(m, "rev-parse", "HEAD").strip() != base_head and "c 2 from main" in git(m, "show", "HEAD:c.txt")
+    and "new.txt" not in files and "a 4 edited in wt" not in git(m, "show", "HEAD:a.txt"),
+    f"rc={rf} lines={fl} files={files} {of[-300:]!r}")
+chk("17 320: the dry run shows the identical line and exits 1", rd == 1 and dl == fl and len(dl) == 1,
+    f"dry rc={rd} dry={dl} finish={fl}")
 
 # --- guard -------------------------------------------------------------------------
 p = P("plain")

@@ -599,7 +599,7 @@ fn a_conflicting_worktree_is_skipped_whole_with_one_line_and_the_rest_lands() {
     // review, agreed with Haris): one line, the worktree's directory, the
     // line numbers, and a fix that works on sealed, uncommitted edits.
     let want = format!(
-        "  ✗ worktree wt-x (../wt-x) not converged: changed in main (seal {}) and in wt-x (seal {}): a.txt line 5; in ../wt-x, take main's a.txt line 5 into your copy and seal it, then finish again",
+        "  ✗ worktree wt-x (../wt-x) not converged: changed in main (seal {}) and in wt-x (seal {}): a.txt line 5; in ../wt-x, take main's a.txt line 5 into your copy and seal it with `writ seal --spec sx --paths a.txt`, then finish again",
         short(&main_seal),
         short(&x_seal)
     );

@@ -2554,6 +2554,22 @@ impl Repository {
         Ok(out)
     }
 
+    /// Finding 327: the newest seal anywhere in the store (a spec's or one
+    /// with no spec) whose recorded content of `path` is `hash`, as
+    /// `(seal id, its spec)`. `None` when no seal holds that content.
+    pub fn newest_seal_holding(&self, path: &str, hash: &str) -> Option<(String, Option<String>)> {
+        self.log_all()
+            .ok()?
+            .into_iter()
+            .filter(|s| {
+                s.changes
+                    .iter()
+                    .any(|c| c.path == path && c.new_hash.as_deref() == Some(hash))
+            })
+            .max_by_key(|s| s.timestamp)
+            .map(|s| (s.id, s.spec_id))
+    }
+
     /// The newest seal on any spec that recorded `path`, with that spec and
     /// the blob it recorded (finding 310). `None` when no spec sealed it.
     pub fn newest_spec_seal_of(&self, path: &str) -> Option<PathSeal> {

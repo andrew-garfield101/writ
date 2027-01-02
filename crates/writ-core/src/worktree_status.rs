@@ -160,6 +160,8 @@ pub struct UnsealedChanges {
 pub fn unsealed_changes(repo: &Repository, dir: &Path, ws: &str) -> Option<UnsealedChanges> {
     let out = std::process::Command::new("git")
         .args([
+            // Never refresh the worktree's index: status here only reads.
+            "--no-optional-locks",
             "status",
             "--porcelain=v1",
             "-z",
@@ -181,17 +183,29 @@ pub fn unsealed_changes(repo: &Repository, dir: &Path, ws: &str) -> Option<Unsea
     )
     .unwrap_or_default();
     let rules = crate::ignore::IgnoreRules::load(dir);
-    let mut paths: Vec<String> = out
+    let listed: Vec<String> = out
         .stdout
         .split(|b| *b == 0)
         .filter(|e| e.len() > 3)
         .map(|e| String::from_utf8_lossy(&e[3..]).into_owned())
         .filter(|p| !p.ends_with('/') && !rules.is_path_ignored(p))
+        .collect();
+    // Findings 323 and 326: a path whose bytes equal main's committed
+    // content (a `git merge main` there, or hook settings checked out from
+    // main) holds nothing of the worktree's own to seal.
+    let at_main = main_head_contents(&main_root(repo), &listed);
+    // Haris's fold rule (`equals_main_head`): raw bytes equal to the blob
+    // main's HEAD holds, or absent from both; no readable HEAD, no match.
+    let equal_main =
+        |p: &str, bytes: Option<&Vec<u8>>| at_main.as_ref().is_some_and(|m| bytes == m.get(p));
+    let mut paths: Vec<String> = listed
+        .into_iter()
         .filter(|p| {
-            let on_disk = std::fs::read(dir.join(p))
-                .ok()
-                .map(|b| crate::hash::hash_bytes(&b));
-            on_disk.as_deref() != index.get_hash(p)
+            let bytes = std::fs::read(dir.join(p)).ok();
+            if equal_main(p, bytes.as_ref()) {
+                return false;
+            }
+            bytes.map(|b| crate::hash::hash_bytes(&b)).as_deref() != index.get_hash(p)
         })
         .collect();
     paths.sort();
@@ -200,6 +214,36 @@ pub fn unsealed_changes(repo: &Repository, dir: &Path, ws: &str) -> Option<Unsea
         paths,
         no_hooks: !dir.join(".claude").join("settings.json").is_file(),
     })
+}
+
+/// Each of `paths` as main's HEAD commit holds it (the same rule as the
+/// fold's `content_at_commit(main_head, path)`); a path HEAD lacks is left
+/// out. `None` when main has no HEAD or its tree cannot be read.
+#[cfg(feature = "bridge")]
+fn main_head_contents(
+    main: &Path,
+    paths: &[String],
+) -> Option<std::collections::HashMap<String, Vec<u8>>> {
+    let mut out = std::collections::HashMap::new();
+    let g = git2::Repository::open(main).ok()?;
+    let tree = g.head().and_then(|h| h.peel_to_tree()).ok()?;
+    for p in paths {
+        let Ok(entry) = tree.get_path(Path::new(p)) else {
+            continue;
+        };
+        if let Ok(blob) = g.find_blob(entry.id()) {
+            out.insert(p.clone(), blob.content().to_vec());
+        }
+    }
+    Some(out)
+}
+
+#[cfg(not(feature = "bridge"))]
+fn main_head_contents(
+    _main: &Path,
+    _paths: &[String],
+) -> Option<std::collections::HashMap<String, Vec<u8>>> {
+    None
 }
 
 /// A worktree's state from its counts, in precedence order: gone, the last

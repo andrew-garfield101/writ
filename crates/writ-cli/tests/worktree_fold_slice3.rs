@@ -637,3 +637,163 @@ fn w3_a_converged_worktree_removed_is_silent() {
     let d = p.writ(&p.main, "human", &["doctor"]);
     assert!(!text(&d).contains("wt-a"), "{}", text(&d));
 }
+
+/// Finding 326: after `git merge main` in a worktree, a file it brought in
+/// that equals main's committed content is not an unsealed change: finish
+/// folds the worktree, exit 0, with no unsealed line.
+#[test]
+fn f326_a_file_equal_to_mains_commit_is_not_unsealed() {
+    let p = Project::new("f326");
+    let wt = p.worktree("wt-a", 5, "a 5 from wt-a");
+    // Main commits a file by hand after the worktree forked.
+    fs::write(p.main.join("tests.txt"), "test one\ntest two\n").unwrap();
+    p.git(&p.main, &["add", "tests.txt"]);
+    p.git(&p.main, &["commit", "-q", "--no-verify", "-m", "tests"]);
+    // The worktree merges main: tests.txt arrives, git-clean, never sealed
+    // in the worktree.
+    p.git(&wt, &["add", "-A"]);
+    p.git(&wt, &["commit", "-q", "--no-verify", "-m", "wt work"]);
+    p.git(&wt, &["merge", "-q", "--no-edit", "main"]);
+    assert_eq!(
+        fs::read_to_string(wt.join("tests.txt")).unwrap(),
+        "test one\ntest two\n"
+    );
+    let dry = p.writ(&p.main, "human", &["finish", "--dry-run"]);
+    assert!(!text(&dry).contains("unsealed"), "{}", text(&dry));
+    let out = p.finish();
+    let t = text(&out);
+    assert_eq!(out.status.code(), Some(0), "{t}");
+    assert!(!t.contains("unsealed"), "{t}");
+    assert!(p.head_a().contains("a 5 from wt-a\n"), "{t}");
+    // A file that differs from main's is still unsealed.
+    let p = Project::new("f326b");
+    let wt = p.worktree("wt-a", 5, "a 5 from wt-a");
+    fs::write(p.main.join("tests.txt"), "test one\n").unwrap();
+    p.git(&p.main, &["add", "tests.txt"]);
+    p.git(&p.main, &["commit", "-q", "--no-verify", "-m", "tests"]);
+    fs::write(wt.join("tests.txt"), "test one\nlocal edit\n").unwrap();
+    let out = p.finish();
+    let t = text(&out);
+    assert_eq!(out.status.code(), Some(1), "{t}");
+    assert!(t.contains("has unsealed changes: tests.txt"), "{t}");
+}
+
+/// Finding 325: the conflict line names a seal command that works: run in
+/// the worktree after taking main's line, it lands the worktree at the
+/// next finish (the worktree's spec is done, so a plain seal there would
+/// belong to no spec).
+#[test]
+fn f325_the_named_seal_command_clears_the_conflict() {
+    let p = Project::new("f325");
+    let wt = p.worktree("wt-a", 5, "a 5 from wt-a");
+    p.ok(
+        &p.main,
+        "mainer",
+        &["spec", "add", "--id", "s-main", "--title", "m", "--claim"],
+    );
+    let t = fs::read_to_string(p.main.join("a.txt"))
+        .unwrap()
+        .replace("a 5\n", "a 5 from main\n");
+    fs::write(p.main.join("a.txt"), t).unwrap();
+    p.ok(
+        &p.main,
+        "mainer",
+        &[
+            "seal", "-s", "m", "--agent", "mainer", "--spec", "s-main", "--paths", "a.txt",
+        ],
+    );
+    p.ok(
+        &p.main,
+        "mainer",
+        &["spec", "done", "s-main", "--agent", "mainer", "-s", "m"],
+    );
+    let out = p.finish();
+    let t = text(&out);
+    assert_eq!(out.status.code(), Some(1), "{t}");
+    let cmd = "writ seal --spec s-wt-a --paths a.txt";
+    assert!(
+        t.contains(&format!("seal it with `{cmd}`, then finish again")),
+        "{t}"
+    );
+    // Take main's line 5 into the worktree's copy, keep the worktree's
+    // change as a new line, and run the named command there.
+    let merged = fs::read_to_string(wt.join("a.txt"))
+        .unwrap()
+        .replace("a 5 from wt-a\n", "a 5 from main\na 5 from wt-a\n");
+    fs::write(wt.join("a.txt"), merged).unwrap();
+    p.ok(
+        &wt,
+        "wt-a",
+        &[
+            "seal",
+            "-s",
+            "take main's line",
+            "--spec",
+            "s-wt-a",
+            "--paths",
+            "a.txt",
+        ],
+    );
+    // The dry run and the finish print the same resolution line.
+    let note = "a.txt line 5: wt-a's lines kept, they hold main's (main seal ";
+    let dry = p.writ(&p.main, "human", &["finish", "--dry-run"]);
+    assert!(text(&dry).contains(note), "{}", text(&dry));
+    let out = p.finish();
+    let t = text(&out);
+    assert_eq!(out.status.code(), Some(0), "{t}");
+    assert!(t.contains(note) && t.contains(", wt-a seal "), "{t}");
+    let head = p.head_a();
+    assert!(head.contains("a 5 from main\na 5 from wt-a\n"), "{head}");
+    survival_green(&p);
+}
+
+/// Finding 325, the negative cases: main replaced line 5 with two lines and
+/// the worktree's region lacks one of them, or holds them out of order:
+/// the worktree still skips with the conflict line.
+#[test]
+fn f325_a_region_that_does_not_hold_mains_lines_in_order_still_skips() {
+    for (tag, wt_lines) in [("missing", "m1\nw\n"), ("order", "m2\nm1\nw\n")] {
+        let p = Project::new(&format!("f325{tag}"));
+        let wt = p.worktree("wt-a", 5, "a 5 from wt-a");
+        p.ok(
+            &p.main,
+            "mainer",
+            &["spec", "add", "--id", "s-main", "--title", "m", "--claim"],
+        );
+        let t = fs::read_to_string(p.main.join("a.txt"))
+            .unwrap()
+            .replace("a 5\n", "m1\nm2\n");
+        fs::write(p.main.join("a.txt"), t).unwrap();
+        p.ok(
+            &p.main,
+            "mainer",
+            &[
+                "seal", "-s", "m", "--agent", "mainer", "--spec", "s-main", "--paths", "a.txt",
+            ],
+        );
+        p.ok(
+            &p.main,
+            "mainer",
+            &["spec", "done", "s-main", "--agent", "mainer", "-s", "m"],
+        );
+        let out = p.finish();
+        assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+        let c = fs::read_to_string(wt.join("a.txt"))
+            .unwrap()
+            .replace("a 5 from wt-a\n", wt_lines);
+        fs::write(wt.join("a.txt"), c).unwrap();
+        p.ok(
+            &wt,
+            "wt-a",
+            &["seal", "-s", "try", "--spec", "s-wt-a", "--paths", "a.txt"],
+        );
+        let out = p.finish();
+        let t = text(&out);
+        assert_eq!(out.status.code(), Some(1), "{tag}: {t}");
+        assert!(
+            t.contains("not converged: changed in main") && !t.contains("lines kept"),
+            "{tag}: {t}"
+        );
+        assert!(!p.head_a().contains("\nw\n"), "{tag}");
+    }
+}

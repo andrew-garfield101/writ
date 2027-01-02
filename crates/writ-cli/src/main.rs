@@ -3723,6 +3723,19 @@ fn cmd_seal(
         .filter_map(|p| repo.newest_spec_seal_of(p).map(|n| (p.clone(), n)))
         .collect();
     let spec_named = spec_id.clone();
+    // Finding 327: for each named path, the newest seal that holds its
+    // content on disk now (with or without a spec), named by a
+    // reattribution line; never a spec seal with other bytes.
+    let holders: Vec<(String, String, Option<String>)> = named_paths
+        .iter()
+        .flatten()
+        .filter_map(|p| {
+            let bytes = std::fs::read(cwd.join(p)).ok()?;
+            let hash = writ_core::hash::hash_bytes(&bytes);
+            repo.newest_seal_holding(p, &hash)
+                .map(|(seal, spec)| (p.clone(), seal, spec))
+        })
+        .collect();
     let refused = |e: WritError| -> Box<dyn std::error::Error> {
         exit_if_committed(&repo, &e, summary, named_paths.as_deref());
         e.into()
@@ -3832,18 +3845,22 @@ fn cmd_seal(
     // Finding 310: a reattribution says where the content came from.
     if let Some(sid) = seal.spec_id.as_deref() {
         for c in seal.changes.iter().filter(|c| c.old_hash == c.new_hash) {
-            if let Some((_, n)) = sources
+            let Some((_, holder, spec)) = holders
                 .iter()
-                .find(|(p, n)| *p == c.path && n.spec_id != sid)
-            {
-                println!(
-                    "  sealed {} under {sid}: same content as seal {} (spec {}) for {}",
-                    &seal.id[..12],
-                    &n.seal_id[..n.seal_id.len().min(12)],
-                    n.spec_id,
-                    c.path
-                );
-            }
+                .find(|(p, h, spec)| *p == c.path && *h != seal.id && spec.as_deref() != Some(sid))
+            else {
+                continue;
+            };
+            let whose = match spec {
+                Some(s) => format!("spec {s}"),
+                None => "no spec".to_string(),
+            };
+            println!(
+                "  sealed {} under {sid}: same content as seal {} ({whose}) for {}",
+                &seal.id[..12],
+                &holder[..holder.len().min(12)],
+                c.path
+            );
         }
     }
     // Finding 102: an override is stated, with who else worked on the file.

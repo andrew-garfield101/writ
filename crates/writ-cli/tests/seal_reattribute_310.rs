@@ -176,3 +176,55 @@ fn f310_guard_a_reseal_to_the_same_spec_is_still_clear() {
     assert!(text.contains("already clear"), "{text}");
     assert_eq!(p.seals("wrong").len(), before, "no new seal");
 }
+
+/// Finding 327 (Bri's persona follow run): the reseal line named the
+/// newest *spec* seal of the path ("same content as seal 8c708210 (spec
+/// auto-92c9f881)") while the content came from a later seal with no spec;
+/// that spec seal held other bytes. The line names the seal that holds the
+/// content being resealed, and says when it has no spec; never a seal with
+/// different content.
+#[test]
+fn f327_the_reseal_line_names_the_seal_that_holds_the_content() {
+    let p = Project::new("specless");
+    let wrong = p.seals("wrong")[0].0.clone();
+    // A later hand seal with no spec changes the file again.
+    fs::write(p.root.join("f.sh"), "base\nedited\nmerged by hand\n").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_writ"))
+        .args(["seal", "-s", "merge", "--paths", "f.sh"])
+        .current_dir(&p.root)
+        .env("WRIT_AGENT_ID", "human")
+        .env_remove("CLAUDECODE")
+        .env_remove("CLAUDE_CODE_SESSION_ID")
+        .env_remove("WRIT_FORMAT")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let text = combined(&out);
+    assert!(
+        out.status.success(),
+        "fixture: a seal with no spec:\n{text}"
+    );
+    let specless = text
+        .split_whitespace()
+        .skip_while(|w| *w != "sealed")
+        .nth(1)
+        .unwrap_or_else(|| panic!("no seal id in:\n{text}"))
+        .to_string();
+    let out = p.writ(&[
+        "seal", "-s", "adopt", "--agent", "djo", "--spec", "right", "--paths", "f.sh",
+    ]);
+    let text = combined(&out);
+    assert!(out.status.success(), "the adopt seal succeeds:\n{text}");
+    assert!(
+        !text.contains(&wrong[..12]),
+        "327: the line never names {wrong}, whose content differs:\n{text}"
+    );
+    let line = text
+        .lines()
+        .find(|l| l.contains("same content as seal"))
+        .unwrap_or_else(|| panic!("327: the line says where the content came from:\n{text}"));
+    assert!(
+        line.contains(&specless[..12]) && line.contains("no spec"),
+        "327: the line names the seal with no spec that holds the content: {line}"
+    );
+}

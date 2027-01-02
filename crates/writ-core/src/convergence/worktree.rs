@@ -69,10 +69,19 @@ pub struct FoldResolution {
     pub left_first: bool,
     pub left_seal: Option<String>,
     pub right_seal: Option<String>,
+    /// Finding 325's class: the worktree's region holds main's region in
+    /// order, and the base lines (1-based, inclusive) it replaced. `None`
+    /// for the both-inserted class.
+    pub contains_main: Option<(usize, usize)>,
 }
 
-/// The one class finish resolves (0.4.8).
+/// The first class finish resolves (0.4.8, slice 3).
 pub const RESOLVE_CLASS: &str = "both-inserted";
+/// The second class (finding 325): the worktree's region contains main's
+/// region, in order, so taking the worktree's lines keeps every line.
+pub const CONTAINS_CLASS: &str = "worktree-contains-main";
+/// How it resolves it.
+pub const CONTAINS_METHOD: &str = "the worktree's lines kept, which hold main's in order";
 /// How it resolves it.
 pub const RESOLVE_METHOD: &str = "both kept, in seal order";
 /// Its confidence, and the least a resolution needs (as designed).
@@ -100,6 +109,13 @@ impl FoldResolution {
         } else {
             format!(" ({})", seals.join(", "))
         };
+        if let Some((a, b)) = self.contains_main {
+            return format!(
+                "{} {}: {worktree}'s lines kept, they hold main's{seals}",
+                self.path,
+                lines_label(a, b)
+            );
+        }
         let at = match self.after_line {
             0 => "at the top".to_string(),
             n => format!("after line {n}"),
@@ -111,17 +127,37 @@ impl FoldResolution {
     /// folding, finding 299); `None` for a record of another shape.
     pub fn from_json(v: &serde_json::Value) -> Option<Self> {
         let s = |k: &str| v.get(k).and_then(|x| x.as_str()).map(str::to_string);
+        let contains_main = if s("class").as_deref() == Some(CONTAINS_CLASS) {
+            let l = v.get("lines")?.as_array()?;
+            Some((l.first()?.as_u64()? as usize, l.get(1)?.as_u64()? as usize))
+        } else {
+            None
+        };
         Some(Self {
             path: s("path")?,
             after_line: v.get("after_line")?.as_u64()? as usize,
             left_first: v.get("left_first")?.as_bool()?,
             left_seal: s("left_seal"),
             right_seal: s("right_seal"),
+            contains_main,
         })
     }
 
     /// The record in the converge seal's signed `converged_from.resolutions`.
     pub fn to_json(&self) -> serde_json::Value {
+        if let Some((a, b)) = self.contains_main {
+            return serde_json::json!({
+                "path": self.path,
+                "after_line": self.after_line,
+                "lines": [a, b],
+                "class": CONTAINS_CLASS,
+                "method": CONTAINS_METHOD,
+                "confidence": RESOLVE_CONFIDENCE,
+                "left_first": self.left_first,
+                "left_seal": self.left_seal,
+                "right_seal": self.right_seal,
+            });
+        }
         serde_json::json!({
             "path": self.path,
             "after_line": self.after_line,
@@ -179,6 +215,9 @@ pub struct Skip {
     /// The worktree's directory as the user sees it from the main checkout
     /// (`../wt-x`, `.claude/worktrees/cc`), when known.
     pub dir: Option<String>,
+    /// Finding 325, for a conflict: per conflicting path, the worktree spec
+    /// whose seal last recorded it, so the line can name the seal command.
+    pub specs: Vec<(String, String)>,
 }
 
 /// "line 5" or "lines 5 to 7".
@@ -224,8 +263,27 @@ impl Skip {
                     .iter()
                     .map(|(p, a, b)| format!("{p} {}", lines_label(*a, *b)))
                     .collect();
+                // Finding 325: name the seal command and the spec, since the
+                // worktree's spec is usually done and a plain seal there
+                // would belong to no spec, which the fold does not take.
+                let mut by_spec: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+                for (p, s) in &self.specs {
+                    let v = by_spec.entry(s.as_str()).or_default();
+                    if !v.contains(&p.as_str()) {
+                        v.push(p.as_str());
+                    }
+                }
+                let how = if by_spec.is_empty() {
+                    "seal it".to_string()
+                } else {
+                    let cmds: Vec<String> = by_spec
+                        .iter()
+                        .map(|(s, ps)| format!("`writ seal --spec {s} --paths {}`", ps.join(",")))
+                        .collect();
+                    format!("seal it with {}", cmds.join(" and "))
+                };
                 format!(
-                    "{who} not converged: changed in {main} and in {here}: {}; in {at_dir}, take main's {} into your copy and seal it, then finish again",
+                    "{who} not converged: changed in {main} and in {here}: {}; in {at_dir}, take main's {} into your copy and {how}, then finish again",
                     at.join(", "),
                     at.join(" and ")
                 )
@@ -311,6 +369,7 @@ pub fn skip_before_fold(worktree: &str, facts: PreFold<'_>) -> Option<Skip> {
         left_seal: None,
         right_seal: None,
         dir: None,
+        specs: Vec::new(),
     };
     if let Some(path) = facts.not_this_worktree {
         return Some(skip(
@@ -545,7 +604,10 @@ pub fn live_agents(writ_dir: &std::path::Path, root: &std::path::Path) -> Option
 /// both appended at the end) both kept the base's last line, so it is not a
 /// replacement in disguise. Both are kept, main's first when `left_first`.
 /// `None`: some region is outside the class, so the worktree skips.
-pub fn resolve_both_inserted(p: &FoldPath, left_first: bool) -> Option<(String, Vec<usize>)> {
+pub fn resolve_both_inserted(
+    p: &FoldPath,
+    left_first: bool,
+) -> Option<(String, Vec<(usize, Option<(usize, usize)>)>)> {
     let (Some(l), Some(r)) = (&p.left, &p.right) else {
         return None;
     };
@@ -577,10 +639,39 @@ pub fn resolve_both_inserted(p: &FoldPath, left_first: bool) -> Option<(String, 
             && (g.base_start <= total
                 || total == 0
                 || (kept_last(l, &g.left_lines) && kept_last(r, &g.right_lines)));
-        // The class's confidence (0.9) clears the threshold (0.85); every
+        // The classes' confidence (0.9) clears the threshold (0.85); every
         // other class is out.
         if !in_class {
-            return None;
+            // Finding 325: the worktree's region holds every line of main's,
+            // in the same order (the shape "take main's line into your copy"
+            // makes). Taking the worktree's lines keeps all of main's. An
+            // empty main region is the class above, never this one.
+            let holds_main = !g.left_lines.is_empty() && {
+                let mut it = g.right_lines.iter();
+                g.left_lines.iter().all(|x| it.any(|y| y == x))
+            };
+            if !holds_main {
+                return None;
+            }
+            res.push(super::RegionResolution {
+                lines: g.right_lines.clone(),
+                class: super::ConflictClass::BothModified,
+                method: CONTAINS_METHOD.to_string(),
+                confidence: RESOLVE_CONFIDENCE,
+            });
+            let range = if !g.base_lines.is_empty() {
+                let a = g.base_start.max(1);
+                (a, a + g.base_lines.len() - 1)
+            } else if g.base_start > total && total > 0 {
+                // A replaced last line (finding 316's shape).
+                let k = trailing_deleted(b, l).min(trailing_deleted(b, r)).max(1);
+                (total - k + 1, total)
+            } else {
+                let a = g.base_start.max(1);
+                (a, a)
+            };
+            at.push((g.base_start.saturating_sub(1), Some(range)));
+            continue;
         }
         let (first, second) = if left_first {
             (&g.left_lines, &g.right_lines)
@@ -593,11 +684,45 @@ pub fn resolve_both_inserted(p: &FoldPath, left_first: bool) -> Option<(String, 
             method: RESOLVE_METHOD.to_string(),
             confidence: RESOLVE_CONFIDENCE,
         });
-        at.push(g.base_start.saturating_sub(1));
+        at.push((g.base_start.saturating_sub(1), None));
     }
     // The fold's survival check then confirms both sides' lines are in it.
     let content = super::rebuild_with_resolutions(b, l, r, &regions, &res);
     Some((content, at))
+}
+
+/// Finding 326: whether the worktree's `path` holds exactly what main's
+/// HEAD commit holds for it (both absent counts as equal). False when main
+/// has no HEAD or its tree cannot be read.
+#[cfg(feature = "bridge")]
+fn equals_main_head(
+    main_root: &std::path::Path,
+    main_head: Option<&str>,
+    wt_root: &std::path::Path,
+    path: &str,
+) -> bool {
+    let Some(head) = main_head else {
+        return false;
+    };
+    let Ok(g) = git2::Repository::discover(main_root) else {
+        return false;
+    };
+    let Some(tree) = git2::Oid::from_str(head)
+        .ok()
+        .and_then(|o| g.find_commit(o).ok())
+        .and_then(|c| c.tree().ok())
+    else {
+        return false;
+    };
+    let at_head = match tree.get_path(std::path::Path::new(path)) {
+        Ok(entry) => match g.find_blob(entry.id()) {
+            Ok(b) => Some(b.content().to_vec()),
+            Err(_) => return false,
+        },
+        Err(_) => None,
+    };
+    let here = std::fs::read(wt_root.join(path)).ok();
+    at_head == here
 }
 
 /// Finding 316: how many of `base`'s last lines `side` deleted (a run of
@@ -641,12 +766,15 @@ pub fn fold_worktree_with(input: &FoldInput) -> (FoldOutcome, Vec<FoldResolution
                 {
                     Some((content, lines)) => {
                         let (ls, rs) = input.path_seals.get(path).cloned().unwrap_or_default();
-                        resolved.extend(lines.into_iter().map(|after_line| FoldResolution {
-                            path: path.clone(),
-                            after_line,
-                            left_first,
-                            left_seal: ls.clone(),
-                            right_seal: rs.clone(),
+                        resolved.extend(lines.into_iter().map(|(after_line, contains_main)| {
+                            FoldResolution {
+                                path: path.clone(),
+                                after_line,
+                                contains_main,
+                                left_first,
+                                left_seal: ls.clone(),
+                                right_seal: rs.clone(),
+                            }
                         }));
                         files.insert(path.clone(), Some(content));
                     }
@@ -682,6 +810,7 @@ fn fold_checked(
             left_seal: input.left_seal.clone(),
             right_seal: input.right_seal.clone(),
             dir: None,
+            specs: Vec::new(),
         });
     }
     // Survival of the fold: every side's additions over the base are in the
@@ -718,6 +847,7 @@ fn fold_checked(
             left_seal: input.left_seal.clone(),
             right_seal: input.right_seal.clone(),
             dir: None,
+            specs: Vec::new(),
         });
     }
     if files.is_empty() {
@@ -1103,6 +1233,13 @@ pub fn plan_worktree_fold_over(
     }
     // Unsealed changes: the worktree's own working state, as `writ status`
     // there sees it.
+    let main_head = git2::Repository::discover(repo.root()).ok().and_then(|g| {
+        g.head()
+            .ok()?
+            .peel_to_commit()
+            .ok()
+            .map(|c| c.id().to_string())
+    });
     let unsealed: Vec<String> = if plan.path_gone || not_this {
         Vec::new()
     } else {
@@ -1111,15 +1248,12 @@ pub fn plan_worktree_fold_over(
             .changes
             .into_iter()
             .map(|c| c.path)
+            // Finding 326: a file whose bytes equal main's committed
+            // content (a `git merge main` in the worktree brings main's
+            // files in, unsealed there) holds nothing to fold.
+            .filter(|p| !equals_main_head(repo.root(), main_head.as_deref(), &wt_root, p))
             .collect()
     };
-    let main_head = git2::Repository::discover(repo.root()).ok().and_then(|g| {
-        g.head()
-            .ok()?
-            .peel_to_commit()
-            .ok()
-            .map(|c| c.id().to_string())
-    });
     let base = match (&main_head, origin.as_ref().map(|o| o.head_commit.as_str())) {
         (Some(m), Some(h)) if !h.is_empty() => fold_base_commit(repo.root(), m, h),
         _ => None,
@@ -1265,6 +1399,19 @@ pub fn plan_worktree_fold_over(
         skip.dir = Some(plan.dir.clone());
         if matches!(skip.reason, SkipReason::Conflict { .. }) {
             skip.left_seal = main_seal_changing(repo, &skip.paths);
+            // Finding 325: the spec whose seal last recorded each path.
+            skip.specs = skip
+                .paths
+                .iter()
+                .filter_map(|p| {
+                    let (seal_id, _) = right_by.get(p)?;
+                    let spec = fold_seals
+                        .iter()
+                        .find(|s| &s.id == seal_id)
+                        .and_then(|s| s.spec_id.clone())?;
+                    Some((p.clone(), spec))
+                })
+                .collect();
         }
     }
     Ok(Some(plan))
@@ -2253,5 +2400,84 @@ mod tests {
         let l = base.replace("line 4\nline 5\n", "m4\nm5\n");
         let r = base.replace("line 4\nline 5\n", "w4\nw5\n");
         assert_eq!(region_of(&base, &l, &r), vec![("f.txt".to_string(), 4, 5)]);
+    }
+
+    /// Finding 325: the conflict line names the seal command with the
+    /// worktree spec that last recorded each path, one command per spec,
+    /// and keeps the plain words when no spec is known.
+    #[test]
+    fn f325_the_conflict_line_names_the_seal_command() {
+        let mut skip = Skip {
+            worktree: "wt-a".into(),
+            reason: SkipReason::Conflict {
+                regions: vec![("a.txt".into(), 5, 5), ("b.txt".into(), 2, 3)],
+            },
+            paths: vec!["a.txt".into(), "b.txt".into()],
+            losses: Vec::new(),
+            left_seal: None,
+            right_seal: None,
+            dir: Some("../wt-a".into()),
+            specs: vec![("a.txt".into(), "s1".into()), ("b.txt".into(), "s1".into())],
+        };
+        assert!(
+            skip.line().ends_with(
+                "in ../wt-a, take main's a.txt line 5 and b.txt lines 2 to 3 into your copy and seal it with `writ seal --spec s1 --paths a.txt,b.txt`, then finish again"
+            ),
+            "{}",
+            skip.line()
+        );
+        skip.specs = vec![("a.txt".into(), "s1".into()), ("b.txt".into(), "s2".into())];
+        assert!(
+            skip.line().contains(
+                "seal it with `writ seal --spec s1 --paths a.txt` and `writ seal --spec s2 --paths b.txt`, then finish again"
+            ),
+            "{}",
+            skip.line()
+        );
+        skip.specs.clear();
+        assert!(
+            skip.line()
+                .ends_with("into your copy and seal it, then finish again"),
+            "{}",
+            skip.line()
+        );
+    }
+
+    /// Finding 325 (core): a worktree region that holds main's region in
+    /// order resolves to the worktree's lines, recorded under its own
+    /// class; a region missing one of main's lines, or holding them out
+    /// of order, does not; an empty main region is never this class.
+    #[test]
+    fn f325_contains_main_class() {
+        let base = lines(6);
+        let l = base.replace("line 3\n", "m1\nm2\n");
+        let good = base.replace("line 3\n", "m1\nw\nm2\n");
+        let (content, at) = resolve_both_inserted(&fp(&base, &l, &good), true).expect("resolves");
+        assert_eq!(content, good);
+        assert_eq!(at, vec![(2, Some((3, 3)))]);
+        let (out, res) = resolving(fp(&base, &l, &good), true);
+        assert!(matches!(out, FoldOutcome::Folded { .. }), "{out:?}");
+        assert_eq!(res[0].to_json()["class"], CONTAINS_CLASS);
+        assert_eq!(res[0].to_json()["lines"], serde_json::json!([3, 3]));
+        assert_eq!(
+            FoldResolution::from_json(&res[0].to_json()),
+            Some(res[0].clone())
+        );
+        assert!(res[0]
+            .note("wt-a")
+            .starts_with("f.txt line 3: wt-a's lines kept, they hold main's (main seal "));
+        for bad in ["m1\nw\n", "m2\nm1\nw\n"] {
+            let r = base.replace("line 3\n", bad);
+            assert!(
+                resolve_both_inserted(&fp(&base, &l, &r), true).is_none(),
+                "{bad:?}"
+            );
+        }
+        // The last line replaced (finding 316's shape) is named right.
+        let base = lines(4);
+        let l = base.replace("line 4\n", "m4\n");
+        let r = base.replace("line 4\n", "m4\nw4\n");
+        let (_, at) = resolve_both_inserted(&fp(&base, &l, &r), true).expect("resolves");
+        assert_eq!(at[0].1, Some((4, 4)));
     }
 }

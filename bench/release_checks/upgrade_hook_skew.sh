@@ -37,13 +37,24 @@ git init -q -b main
 printf 'print("hi")\n' > app.py
 git add -A && git -c user.name=t -c user.email=t@localhost commit -qm base
 "$OLD" init -y > init-old.log 2>&1
+cp .claude/settings.json settings.old.json
 "$W" doctor --format json > before.json 2>/dev/null || true
 "$W" init -y > init-new.log 2>&1
+# Finding 329: when the old and new writ write byte identical hook settings (0.4.7
+# and 0.4.8 do), there is no skew to report and doctor is rightly clean, so check 1
+# is n/a and counts as passing, the gate's n/a pattern. It was really exercised
+# this release with 0.4.6 as OLD (TEAM_WRIT_DOCS evidence/0.4.8-schema-skew/).
+same_hooks=0; cmp -s settings.old.json .claude/settings.json && same_hooks=1
 "$W" doctor --format json > after.json 2>/dev/null || true
-fail=0
-chk() { if eval "$2"; then echo "PASS $1"; else echo "FAIL $1"; fail=1; fi; }
+fail=0; n=0; ok=0
+chk() { n=$((n + 1)); if eval "$2"; then echo "PASS $1"; ok=$((ok + 1)); else echo "FAIL $1"; fail=1; fi; }
+if [ "$same_hooks" -eq 1 ]; then
+    n=$((n + 1)); ok=$((ok + 1))
+    echo "PASS old hook reported as version_skew (n/a: $("$OLD" --version) and $("$W" --version) write byte identical .claude/settings.json, so there is no skew to report)"
+else
 chk "old hook reported as version_skew on .claude/settings.json, fix writ init -y" \
   "python3 -c 'import json,sys; r=json.load(open(\"before.json\")); sys.exit(0 if any(f[\"check\"]==\"version_skew\" and f[\"fix_command\"]==\"writ init -y\" and \".claude/settings.json\" in f[\"paths\"] for f in r[\"findings\"]) else 1)'"
+fi
 chk "writ init -y clears it (doctor clean)" \
   "python3 -c 'import json,sys; r=json.load(open(\"after.json\")); sys.exit(0 if r[\"clean\"] and not r[\"findings\"] else 1)'"
 python3 - <<'PY2'
@@ -58,4 +69,5 @@ chk "start hook without SessionEnd hook reported as version_skew on .claude/sett
   "python3 -c 'import json,sys; r=json.load(open(\"start_only.json\")); sys.exit(0 if any(f[\"check\"]==\"version_skew\" and f[\"fix_command\"]==\"writ init -y\" and \".claude/settings.json\" in f[\"paths\"] for f in r[\"findings\"]) else 1)'"
 chk "writ init -y adds the SessionEnd hook and clears it (doctor clean) (0.4.2)" \
   "python3 -c 'import json,sys; r=json.load(open(\"end_after.json\")); s=json.load(open(\".claude/settings.json\")); sys.exit(0 if r[\"clean\"] and not r[\"findings\"] and \"SessionEnd\" in s[\"hooks\"] else 1)'"
+echo "$ok/$n"
 exit $fail

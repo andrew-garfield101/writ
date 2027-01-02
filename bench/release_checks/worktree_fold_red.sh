@@ -24,7 +24,13 @@
 #     evidence, and `writ why a.txt` shows the removal on it, not on the
 #     converge seal
 #
-# FAILS ON 0.4.7 (0/6, fixture: no seal inside a worktree there). 6/6 on the
+#   7 325: a worktree region holding main's lines in order folds with the
+#     resolution line "a.txt line 5: <wt>'s lines kept, they hold main's (main
+#     seal ..., <wt> seal ...)" after the named `writ seal --spec ... --paths ...`
+#   8, 9 325: a region missing one of main's lines, or holding them out of order,
+#     still skips with the conflict line (Haris's f325 cases)
+#
+# FAILS ON 0.4.7 (0/9, fixture: no seal inside a worktree there). 9/9 on the
 # 0.4.8 tree (main b53ef01 plus slice 2). Checks 4 and 5 were not run against
 # a build from before the 298 fix; Haris's f298 core test is that control.
 #
@@ -45,7 +51,7 @@ from pathlib import Path
 WRIT, D = os.environ["WRIT"], Path(os.environ["D"])
 HOME = D / "home"; HOME.mkdir(); (HOME / "empty-gitconfig").write_text("")
 fails = ran = 0
-DECLARED = 6
+DECLARED = 9
 
 def chk(name, ok, detail=""):
     global fails, ran
@@ -146,6 +152,43 @@ rs, os_, es = run(m, [WRIT, "doctor", "--survival"])
 chk("5 298: finish folds the worktree and commits both lines; survival green",
     rc == 0 and "f 2 from main" in f and "f 8 from wt-x" in f and rs == 0 and "survival green" in os_ + es,
     f"finish rc={rc} f.txt={f!r} survival={(os_ + es)[:300]!r}")
+
+# --- 325 (CC's ruling): a worktree region that holds main's lines in order folds ------
+def f325(tag, main_text):
+    m, x = project(tag)
+    ok(x, "spec", "add", "--id", "s-wt-a", "--title", "s-wt-a", "--claim", agent="wa")
+    (x / "a.txt").write_text(lines10([(5, "a 5 from wt-a")]))
+    ok(x, "seal", "-s", "wt", "--agent", "wa", "--spec", "s-wt-a", "--paths", "a.txt", agent="wa")
+    ok(x, "spec", "done", "s-wt-a", "--agent", "wa", "-s", "done", "--no-seal", agent="wa")
+    ok(m, "spec", "add", "--id", "s-main", "--title", "s-main", "--claim", agent="mainer")
+    (m / "a.txt").write_text(main_text)
+    ok(m, "seal", "-s", "main", "--agent", "mainer", "--spec", "s-main", "--paths", "a.txt", agent="mainer")
+    ok(m, "spec", "done", "s-main", "--agent", "mainer", "-s", "done", "--no-seal", agent="mainer")
+    rc, o, e = run(m, [WRIT, "finish", "-y"])
+    return m, x, rc, o + e
+
+m, x, rc1, out1 = f325("f325", lines10([(5, "a 5 from main")]))
+cmd = "`writ seal --spec s-wt-a --paths a.txt`"
+(x / "a.txt").write_text(lines10([(5, "a 5 from main\na 5 from wt-a")]))
+rc_s, o_s, e_s = run(x, [WRIT, "seal", "-s", "take main's line", "--spec", "s-wt-a", "--paths", "a.txt"], "wa")
+note = "a.txt line 5: wt-x's lines kept, they hold main's (main seal "
+rd, od, ed = run(m, [WRIT, "finish", "--dry-run"])
+rc2, o2, e2 = run(m, [WRIT, "finish", "-y"])
+rs, so, se = run(m, [WRIT, "doctor", "--survival"])
+chk("7 325: the conflict line names the seal command; once the worktree holds main's line in order and runs it, the dry run and finish keep the worktree's lines with the resolution line, exit 0, HEAD has both lines, survival green",
+    rc1 == 1 and f"seal it with {cmd}, then finish again" in out1 and rc_s == 0
+    and note in od + ed and rc2 == 0 and note in o2 + e2 and ", wt-x seal " in o2 + e2
+    and "a 5 from main\na 5 from wt-a\n" in git(m, "show", "HEAD:a.txt") and rs == 0 and "survival green" in so + se,
+    f"first rc={rc1} seal rc={rc_s} dry={(od + ed)[-250:]!r} finish rc={rc2} {(o2 + e2)[-250:]!r}")
+for n, (tag, region, what) in ((8, ("f325missing", "m1\nw", "lacks one of main's lines")),
+                               (9, ("f325order", "m2\nm1\nw", "holds main's lines out of order"))):
+    m, x, rc1, _ = f325(tag, lines10([(5, "m1\nm2")]))
+    (x / "a.txt").write_text(lines10([(5, region)]))
+    run(x, [WRIT, "seal", "-s", "try", "--spec", "s-wt-a", "--paths", "a.txt"], "wa")
+    rc2, o2, e2 = run(m, [WRIT, "finish", "-y"])
+    chk(f"{n} 325: a worktree region that {what} still skips with the conflict line, exit 1, none of it committed",
+        rc1 == 1 and rc2 == 1 and "not converged: changed in main" in o2 and "lines kept" not in o2 + e2
+        and "\nw\n" not in git(m, "show", "HEAD:a.txt"), f"rc={rc2} {(o2 + e2)[-250:]!r}")
 
 print(f"{ran - fails}/{DECLARED}" + ("" if ran == DECLARED else f"  ({ran} ran)"))
 sys.exit(1 if fails or ran != DECLARED else 0)

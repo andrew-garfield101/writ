@@ -15,7 +15,8 @@
 # and main's spec sm changing the same line, done; `writ finish` skips wt-x.
 #   1 doctor exits 1 with one worktree_unconverged finding: the skip line
 #     ("worktree wt-x (../wt-x) not converged: changed in main ... take main's
-#     a.txt line 3 into your copy and seal it, then finish again (finish
+#     a.txt line 3 into your copy and seal it with `writ seal --spec sx --paths
+#     a.txt`, then finish again (finish
 #     skipped it at ..."), paths [a.txt], no fix command (D1)
 #   2 its next action is that line (D2)
 #   3 cleared by a finish that folds it: wt-x reopens sx, takes main's line,
@@ -27,6 +28,10 @@
 #   7 with a skipped worktree and a new done spec in main, the next action
 #     counts main's spec only (D6)
 #   8 guard: a project with no worktree has no such finding, doctor exits 0
+#  11 320/323: a worktree made before the generated files were committed, with
+#     one tracked edit and one new file: red worktree_unsealed, not for any agent,
+#     naming the worktree, "2 unsealed change(s)" and .claude/settings.json only
+#  12 323: its printed fix runs (exit 0) and the worktree then has the settings
 #   9 a second skipping finish rewrites the record: one finding, a newer time
 #  10 `writ status` carries the skip line in its doctor section (layout is
 #     Amis's 301/302 and not pinned)
@@ -35,8 +40,8 @@
 # sentence, "(finish skipped it at ", the info line start and the next action
 # sentence used here.
 #
-# FAILS ON 0.4.7 (0/10, fixture: `spec done` inside a worktree is "not a writ
-# repository" there). 10/10 on the 0.4.8 tree (main b53ef01 plus slice 2).
+# FAILS ON 0.4.7 (0/12, fixture: `spec done` inside a worktree is "not a writ
+# repository" there). 12/12 on the 0.4.8 tree (main b53ef01 plus slice 2).
 #
 # Usage: worktree_doctor.sh [WRIT_BIN] [SCRATCH_DIR]
 set -uo pipefail
@@ -55,7 +60,7 @@ from pathlib import Path
 WRIT, D = os.environ["WRIT"], Path(os.environ["D"])
 HOME = D / "home"; HOME.mkdir(); (HOME / "empty-gitconfig").write_text("")
 fails = ran = 0
-DECLARED = 10
+DECLARED = 12
 
 def chk(name, ok, detail=""):
     global fails, ran
@@ -117,7 +122,7 @@ rc, r = doctor(m); u = unconverged(r)
 msg = u[0]["message"] if len(u) == 1 else ""
 chk("1 doctor exits 1 with one worktree_unconverged finding carrying the skip line, paths [a.txt], no fix command",
     rc == 1 and len(u) == 1 and msg.startswith("worktree wt-x (../wt-x) not converged: changed in main")
-    and "take main's a.txt line 3 into your copy and seal it, then finish again" in msg
+    and "take main's a.txt line 3 into your copy and seal it with `writ seal --spec sx --paths a.txt`, then finish again" in msg
     and "(finish skipped it at " in msg and u[0].get("paths") == ["a.txt"] and u[0].get("fix_command") is None,
     f"rc={rc} {u or r}")
 chk("2 the next action is that line, not another finish", r.get("next_action") == msg and msg != "", r.get("next_action"))
@@ -181,6 +186,31 @@ chk("9 a second finish that skips wt-x again leaves exactly one finding, and its
 rc, o, e = w(m, "status", "--format", "json")
 chk("10 `writ status` carries the skip line in its doctor section (D2, status half; layout not pinned)",
     rc == 0 and "worktree wt-x (../wt-x) not converged: changed in main" in o, f"rc={rc} {o[:400]!r}")
+
+# --- 11, 12 (320, 323): a worktree made before the generated files were committed -------
+u = D / "unsealed" / "main"; u.mkdir(parents=True)
+git(u, "init", "-q", "-b", "main"); git(u, "config", "user.name", "t"); git(u, "config", "user.email", "t@localhost")
+(u / "a.txt").write_text(lines10()); git(u, "add", "-A"); git(u, "commit", "-qm", "base")
+ok(u, "init", "-y")                                   # generated files left uncommitted
+git(u, "worktree", "add", "-q", "../wt", "-b", "b"); uw = u.parent / "wt"
+assert not (uw / ".claude/settings.json").exists(), "fixture: generated files are not in the worktree"
+(uw / "a.txt").write_text(lines10([(4, "a 4 edited in wt")])); (uw / "new.txt").write_text("new in wt\n")
+rc, r = doctor(u)
+found = [f for f in r.get("findings", []) if f.get("check") == "worktree_unsealed"]
+x = found[0] if len(found) == 1 else {}
+msg = x.get("message", "")
+other_claude = [m_.start() for m_ in __import__("re").finditer(r"\.claude/", msg) if not msg[m_.start():].startswith(".claude/settings.json")]
+chk("11 320/323: doctor is red with one worktree_unsealed finding, not for any agent, naming the worktree, '2 unsealed change(s)' and .claude/settings.json and no other .claude/ path",
+    rc == 1 and x.get("severity") == "red" and x.get("anyone_may_fix") is False and "wt" in msg
+    and "2 unsealed change(s)" in msg and ".claude/settings.json" in msg and not other_claude,
+    f"rc={rc} {found or r.get('findings')}")
+fix = x.get("fix_command") or ""
+p_ = subprocess.run(["sh", "-c", fix], cwd=u, env={"HOME": str(HOME), "PATH": f"{Path(WRIT).parent}:/usr/bin:/bin",
+                    "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": str(HOME / "empty-gitconfig")},
+                    capture_output=True, text=True, stdin=subprocess.DEVNULL) if fix else None
+chk("12 323: the printed fix runs with exit 0 from main and leaves .claude/settings.json in the worktree",
+    bool(fix) and p_.returncode == 0 and (uw / ".claude/settings.json").is_file(),
+    f"fix={fix!r} rc={p_.returncode if p_ else None} {(p_.stdout + p_.stderr)[-300:] if p_ else ''}")
 
 # --- 8: guard -------------------------------------------------------------------------------
 g = D / "plain" / "main"; g.mkdir(parents=True)

@@ -639,8 +639,6 @@ pub fn run(repo: &Repository) -> WritResult<DoctorReport> {
     done(CHECK_HOOK_KILLED, &mut checks_run, &mut lap);
 
     let (unsealed_wt, unsealed_ws) = check_worktree_unsealed(repo);
-    let unsealed_ms = lap.elapsed().as_millis() as u64;
-    lap = Instant::now();
     let (unconverged, live_worktrees, held_specs) =
         check_worktree_unconverged(repo, &specs, &unsealed_ws);
     findings.extend(unconverged);
@@ -771,61 +769,80 @@ fn check_worktree_unsealed(
             out.push(f);
             continue;
         }
-        let untracked = crate::hooks::generated_untracked(&main);
-        let files: Vec<&str> = if untracked.is_empty() {
-            crate::template::GENERATED_PATHS
-                .iter()
-                .copied()
-                .filter(|p| main.join(p).exists())
-                .collect()
-        } else {
-            untracked.iter().map(String::as_str).collect()
-        };
-        let quoted = files
-            .iter()
-            .map(|f| shell_quote(f))
-            .collect::<Vec<_>>()
-            .join(" ");
-        let branch = main_branch(&main);
         let dir = shell_quote(&st.path);
-        let (why, fix) = if untracked.is_empty() {
-            (
-                "it was made before writ's generated files were committed, so no writ hook runs \
-                 there (.claude/settings.json is not in it)"
-                    .to_string(),
-                format!("git -C {dir} checkout {branch} -- {quoted}"),
-            )
-        } else {
-            (
-                format!(
-                    "no writ hook runs there because writ's generated files are uncommitted on \
-                     main ({}), so a worktree made from a commit lacks them",
-                    files.join(", ")
-                ),
-                format!(
-                    "git add {quoted} && git commit -m \"Add writ's generated files\" && \
-                     git -C {dir} checkout {branch} -- {quoted}"
-                ),
-            )
-        };
+        let (why, fix) = hook_settings_fix(&main, &dir);
         let mut f = DoctorFinding::new(
             CHECK_WORKTREE_UNSEALED,
             Severity::Red,
             format!(
-                "{head}; {why}; the fix commits the generated files on main and checks them out \
-                 in the worktree, then the agent there seals its edits; `writ finish` skips the \
-                 worktree until then"
+                "{head}; {why}; after the fix, the agent there seals its edits; `writ finish` skips \
+                 the worktree until then"
             ),
             fix,
             Vec::new(),
         );
         f.anyone_may_fix = false;
         f.message.push_str(
-            "; the fix is for a human: it commits to git and changes files in another checkout",
+            "; the fix is for a human: it changes files in another checkout, and may commit to git",
         );
         out.push(f);
     }
     (out, ws_names)
+}
+
+/// Finding 323: why a worktree at `dir` (shell quoted, relative to main)
+/// has no writ hook, and the one-line fix, from where main keeps writ's
+/// hook settings (`.claude/settings.json`). Only that file: the rest of
+/// writ's generated files are the project's choice (main may keep
+/// `CLAUDE.md` out of git on purpose), and the fix never names a path git
+/// would refuse. The commit is limited to that path, so work the user
+/// has staged is never swept in.
+fn hook_settings_fix(main: &Path, dir: &str) -> (String, String) {
+    const SETTINGS: &str = ".claude/settings.json";
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .args(args)
+            .current_dir(main)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()
+    };
+    if !main.join(SETTINGS).is_file() {
+        return (
+            "main has no .claude/settings.json either; `writ init -y` in main writes it"
+                .to_string(),
+            String::new(),
+        );
+    }
+    let tracked =
+        git(&["ls-files", "--error-unmatch", "--", SETTINGS]).is_some_and(|o| o.status.success());
+    let ignored = git(&["check-ignore", "-q", "--", SETTINGS]).is_some_and(|o| o.status.success());
+    let branch = main_branch(main);
+    if tracked {
+        return (
+            "it has no .claude/settings.json, writ's hook settings, which main tracks".to_string(),
+            format!("git -C {dir} checkout {branch} -- {SETTINGS}"),
+        );
+    }
+    if ignored {
+        return (
+            "writ's hook settings (.claude/settings.json) are not in git on main (git ignores \
+             them), so each worktree needs its own copy"
+                .to_string(),
+            format!("mkdir -p {dir}/.claude && cp {SETTINGS} {dir}/{SETTINGS}"),
+        );
+    }
+    (
+        "writ's generated hook settings (.claude/settings.json) are uncommitted on main, so a \
+         worktree made from a commit lacks them"
+            .to_string(),
+        format!(
+            "git add {SETTINGS} && git commit -m \"Add writ's hook settings\" -- {SETTINGS} && \
+             git -C {dir} checkout {branch} -- {SETTINGS}"
+        ),
+    )
 }
 
 /// The main checkout's branch name for a checkout command, `HEAD` when git

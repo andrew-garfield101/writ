@@ -689,7 +689,7 @@ fn d1_to_d5_a_skipped_worktree_is_a_finding_until_it_is_folded_or_gone() {
     assert!(
         msg.starts_with("worktree wt (../wt) not converged: changed in main")
             && msg
-                .contains("take main's f.txt line 3 into your copy and seal it, then finish again")
+                .contains("take main's f.txt line 3 into your copy and seal it with `writ seal --spec sw --paths f.txt`, then finish again")
             && msg.contains("(finish skipped it at "),
         "{msg}"
     );
@@ -746,6 +746,7 @@ fn d6_a_live_skip_is_info_and_held_specs_do_not_wait_for_finish() {
         left_seal: None,
         right_seal: None,
         dir: Some("../wt".into()),
+        specs: Vec::new(),
     };
     record_skip(&main, &ws, Some(&live));
     let report = run(&main).unwrap();
